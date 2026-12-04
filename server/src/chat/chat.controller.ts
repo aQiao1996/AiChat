@@ -22,9 +22,9 @@ export class ChatController {
   @ApiQuery({
     name: "model",
     required: false,
-    description: "模型名称,不传时默认走自定义 AI",
+    description: "模型名称,当前支持 deepseek-v4.1-flash（不可用时自动回退 deepseek-v4.1-flash-1017）",
     type: "enum",
-    enum: ["deepseek-v3", "deepseek-r1"],
+    enum: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"],
   })
   @ApiOperation({ summary: "对话(流式)", description: "对话(流式响应)" })
   @ApiResponse({ status: 200, description: "流式响应" })

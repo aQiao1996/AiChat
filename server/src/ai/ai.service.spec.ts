@@ -8,23 +8,7 @@ describe("AIService", () => {
       get: jest.fn((key: string) => values[key]),
     }) as unknown as ConfigService;
 
-  it("uses custom AI by default with gpt-5.4 and low reasoning", () => {
-    const service = new AIService(
-      createConfigService({
-        OPENAI_COMPATIBLE_API_KEY: "custom-key",
-        OPENAI_COMPATIBLE_BASE_URL: "https://example.com/v1",
-        OPENAI_COMPATIBLE_MODEL: "gpt-5.4",
-      })
-    );
-
-    const config = service.getDefaultChatConfig();
-
-    expect(config.provider).toBe("openai_compatible");
-    expect(config.model).toBe("gpt-5.4");
-    expect(config.reasoningEffort).toBe("low");
-  });
-
-  it("keeps explicit deepseek models routable", () => {
+  it("uses deepseek-v4.1-flash by default", () => {
     const service = new AIService(
       createConfigService({
         DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
@@ -32,17 +16,52 @@ describe("AIService", () => {
       })
     );
 
-    const config = service.getChatConfig("deepseek-r1");
+    const config = service.getDefaultChatConfig();
 
     expect(config.provider).toBe("deepseek");
-    expect(config.model).toBe("deepseek-r1");
+    expect(config.model).toBe("deepseek-v4.1-flash");
     expect(config.reasoningEffort).toBeUndefined();
   });
 
-  it("throws a clear error when custom AI config is missing", () => {
+  it("routes explicit deepseek-v4.1-flash to the deepseek client", () => {
+    const service = new AIService(
+      createConfigService({
+        DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
+        DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
+      })
+    );
+
+    const config = service.getChatConfig("deepseek-v4.1-flash");
+
+    expect(config.provider).toBe("deepseek");
+    expect(config.model).toBe("deepseek-v4.1-flash");
+  });
+
+  it("falls back to deepseek-v4.1-flash-1017 when the primary model fails", async () => {
+    const service = new AIService(
+      createConfigService({
+        DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
+        DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
+      })
+    );
+
+    const config = service.getDefaultChatConfig();
+    const seen: string[] = [];
+    const result = await service.withFallback(config, async cfg => {
+      seen.push(cfg.model);
+      if (cfg.model === "deepseek-v4.1-flash") throw new Error("model not exist");
+      return "ok";
+    });
+
+    expect(seen).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"]);
+    expect(result).toBe("ok");
+    expect(service.getFallbackChatConfig().model).toBe("deepseek-v4.1-flash-1017");
+  });
+
+  it("throws a clear error when deepseek config is missing", () => {
     const service = new AIService(createConfigService({}));
 
     expect(() => service.getDefaultChatConfig()).toThrow(InternalServerErrorException);
-    expect(() => service.getDefaultChatConfig()).toThrow("缺少 AI 配置项: OPENAI_COMPATIBLE_API_KEY");
+    expect(() => service.getDefaultChatConfig()).toThrow("缺少 AI 配置项: DATABASE_DASHSCOPE_API_KEY");
   });
 });

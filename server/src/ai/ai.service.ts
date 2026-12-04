@@ -2,9 +2,12 @@ import { Injectable, InternalServerErrorException, Logger } from "@nestjs/common
 import { ConfigService } from "@nestjs/config";
 import OpenAI from "openai";
 
-// DeepSeek 可选模型
-export type DeepseekModel = "deepseek-v3" | "deepseek-r1";
-// 自定义 AI 默认模型
+// 当前使用的 DeepSeek 模型（主模型）
+export const DEEPSEEK_PRIMARY_MODEL = "deepseek-v4.1-flash" as const;
+// 主模型不可用时的备用模型
+export const DEEPSEEK_FALLBACK_MODEL = "deepseek-v4.1-flash-1017" as const;
+export type DeepseekModel = typeof DEEPSEEK_PRIMARY_MODEL | typeof DEEPSEEK_FALLBACK_MODEL;
+// 自定义 AI 可选模型
 export type CustomAIModel = "gpt-5.4";
 // 当前聊天模块支持的所有模型
 export type ChatModel = DeepseekModel | CustomAIModel;
@@ -29,15 +32,41 @@ export class AIService {
 
   /**
    * 获取默认聊天配置
-   * @returns 默认自定义 AI 的客户端配置
+   * @returns 默认 DeepSeek 模型的客户端配置
    */
   getDefaultChatConfig(): AIClientConfig {
-    return this.getChatConfig();
+    return this.createDeepseekConfig(DEEPSEEK_PRIMARY_MODEL);
+  }
+
+  /**
+   * 获取备用模型配置（主模型不可用时回退）
+   */
+  getFallbackChatConfig(): AIClientConfig {
+    return this.createDeepseekConfig(DEEPSEEK_FALLBACK_MODEL);
+  }
+
+  /**
+   * 执行 AI 调用，DeepSeek 主模型失败时自动回退到备用模型
+   * @param config 主模型配置
+   * @param call 实际调用逻辑，回退时会收到备用模型配置
+   * @returns 调用结果
+   */
+  async withFallback<T>(config: AIClientConfig, call: (config: AIClientConfig) => Promise<T>): Promise<T> {
+    try {
+      return await call(config);
+    } catch (error) {
+      if (config.provider !== "deepseek" || config.model === DEEPSEEK_FALLBACK_MODEL) {
+        throw error;
+      }
+
+      this.logger.warn(`主模型 ${config.model} 调用失败，回退到备用模型 ${DEEPSEEK_FALLBACK_MODEL}: ${error}`);
+      return await call(this.getFallbackChatConfig());
+    }
   }
 
   /**
    * 根据模型名称获取对应的聊天配置
-   * @param model 模型名称,未传时默认走自定义 AI
+   * @param model 模型名称,未传或非 DeepSeek 模型时走主模型
    * @returns 标准化后的客户端配置
    */
   getChatConfig(model?: string): AIClientConfig {
@@ -45,7 +74,7 @@ export class AIService {
       return this.createDeepseekConfig(model);
     }
 
-    return this.createOpenAICompatibleConfig();
+    return this.getDefaultChatConfig();
   }
 
   /**
@@ -122,6 +151,6 @@ export class AIService {
    * @returns 是否为支持的 DeepSeek 模型
    */
   private isDeepseekModel(model?: string): model is DeepseekModel {
-    return model === "deepseek-v3" || model === "deepseek-r1";
+    return model === DEEPSEEK_PRIMARY_MODEL || model === DEEPSEEK_FALLBACK_MODEL;
   }
 }

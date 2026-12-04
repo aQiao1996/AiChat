@@ -78,7 +78,7 @@ const Home = () => {
    * - 错误处理
    */
   const createChatStream = (params: IStreamParams) => {
-    // 默认不传 model,由后端路由到自定义 AI
+    // 默认使用 deepseek-v4.1-flash，由后端路由到对应模型
     const streamUrl = new URL(`${import.meta.env.VITE_APP_BASE_URL}/chat/chatStream`, window.location.origin);
     streamUrl.searchParams.set("chatId", String(params.chatId));
     if (params.model) {

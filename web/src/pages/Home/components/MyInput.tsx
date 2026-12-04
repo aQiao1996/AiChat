@@ -1,7 +1,7 @@
-import { Button, Input, Tooltip, message } from "antd";
+import { Input, Tooltip, message } from "antd";
 import { useImperativeHandle, useRef, useState } from "react";
 import { useAppDispatch } from "@/store";
-import { updateModel, setLoading } from "@/store/modules/chat";
+import { setLoading } from "@/store/modules/chat";
 import { LoadingOutlined, PauseCircleOutlined, SendOutlined } from "@ant-design/icons";
 import type { IMyInputChildMethods, TEventSource, TState } from "..";
 
@@ -40,7 +40,6 @@ const MyInputIcon = ({ state, value, handleStopAnswer }: IMyInputIconProps) => {
 const MyInput = ({ sendMessage, eventSource, ref }: IMyInputProps) => {
   const [value, setValue] = useState(""); // 输入框的值
   const [sendBtnState, setSendBtnState] = useState<TState>("default"); // 发送按钮状态
-  const [deepThinking, setDeepThinking] = useState(false);
   const dispatch = useAppDispatch();
   const [messageApi, contextHolder] = message.useMessage();
   const isComposing = useRef(false); // 是否正在输入
@@ -91,14 +90,6 @@ const MyInput = ({ sendMessage, eventSource, ref }: IMyInputProps) => {
     }, 0);
   };
 
-  // 是否深度思考
-  const handleDeepThinking = () => {
-    const newDeepThinking = !deepThinking;
-    // 关闭深度思考时,恢复为未指定模型,交给后端默认路由
-    dispatch(updateModel(newDeepThinking ? "deepseek-r1" : undefined));
-    setDeepThinking(newDeepThinking);
-  };
-  
   // 停止回答
   const handleStopAnswer = () => {
     setSendBtnState("default");
@@ -121,10 +112,7 @@ const MyInput = ({ sendMessage, eventSource, ref }: IMyInputProps) => {
           onCompositionStart={()=> isComposing.current = true}
           onCompositionEnd={()=> isComposing.current = false}
         />
-        <div className="flex items-center justify-between">
-          <Button color={deepThinking ? "primary" : "default"} variant="outlined" onClick={handleDeepThinking}>
-            深度思考
-          </Button>
+        <div className="flex items-center justify-end">
           {<MyInputIcon state={sendBtnState} value={value} handleStopAnswer={handleStopAnswer} />}
         </div>
       </div>

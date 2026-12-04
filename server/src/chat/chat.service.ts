@@ -33,7 +33,7 @@ export class ChatService {
    * 创建聊天流式响应
    *
    * @param chatId - 聊天ID
-   * @param model - 使用的模型类型,"deepseek-v3" 或 "deepseek-r1"
+   * @param model - 使用的模型类型，当前为 "deepseek-v4.1-flash"
    * @returns Observable 流,包含 reasoning(思考过程)和 answer(回答内容)
    * @throws Error 当找不到对应的聊天记录时
    *
@@ -78,10 +78,10 @@ export class ChatService {
       // https://bailian.console.aliyun.com/?tab=api#/api/?type=model&url=https%3A%2F%2Fhelp.aliyun.com%2Fdocument_detail%2F2868565.html
       const MAX_TOKENS_MAP: Record<ChatModel, number> = {
         "gpt-5.4": 8192,
-        "deepseek-v3": 4096, // 合理范围：4096-8192（保守取4096）
-        "deepseek-r1": 8192, // 合理范围：8192-16384（保守取8192）
+        "deepseek-v4.1-flash": 8192,
+        "deepseek-v4.1-flash-1017": 8192,
       };
-      // 未显式指定模型时,默认走自定义 AI
+      // 未显式指定模型时,默认走 deepseek-v4.1-flash
       const chatConfig = this.aiService.getChatConfig(model);
       const maxTokens = MAX_TOKENS_MAP[chatConfig.model];
 
@@ -118,7 +118,9 @@ export class ChatService {
         requestBody.reasoning_effort = chatConfig.reasoningEffort;
       }
 
-      const stream = await chatConfig.client.chat.completions.create(requestBody);
+      const stream = await this.aiService.withFallback(chatConfig, cfg =>
+        cfg.client.chat.completions.create({ ...requestBody, model: cfg.model })
+      );
 
       // AbortController 超时控制
       const abortController = new AbortController();
@@ -232,7 +234,7 @@ export class ChatService {
           "- 避免模糊词汇（如'问题'、'错误'），尽量具体（如'数组越界异常处理'）",
       },
     ];
-    // 标题生成统一复用默认自定义 AI
+    // 标题生成统一复用默认 deepseek-v4.1-flash 模型
     const chatConfig = this.aiService.getDefaultChatConfig();
     const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model: chatConfig.model,
@@ -243,7 +245,9 @@ export class ChatService {
       requestBody.reasoning_effort = chatConfig.reasoningEffort;
     }
 
-    const completion = await chatConfig.client.chat.completions.create(requestBody);
+    const completion = await this.aiService.withFallback(chatConfig, cfg =>
+      cfg.client.chat.completions.create({ ...requestBody, model: cfg.model })
+    );
     const title = completion.choices[0].message.content;
     return title;
   }

@@ -28,10 +28,6 @@ const Page = () => {
    * @description 调用 reCAPTCHA 进行验证，成功后返回 true，失败则返回 false
    */
   const handleReCaptchaVerify = useCallback(async () => {
-    // 未配置 site key 时跳过人机验证（内网或私有部署场景）
-    if (!import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_SITE_KEY) {
-      return true;
-    }
     if (!executeRecaptcha) {
       console.log("reCAPTCHA 未加载完成");
       return false;
