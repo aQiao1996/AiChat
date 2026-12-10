@@ -41,6 +41,9 @@ const TypingDots = () => (
   </span>
 );
 
+/** 骨架屏最短停留时间（ms）：请求更快返回时也会停留到这个时长，避免一闪而过 */
+const SKELETON_MIN_DURATION = 400;
+
 /** 历史消息骨架屏：按真实消息列表的布局占位（用户气泡 + 助手头像与文本行） */
 const HistorySkeleton = () => {
   const block = "animate-pulse rounded-8 bg-[#eceef2]";
@@ -86,18 +89,37 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
   const [feedback, setFeedback] = useState<Record<string, "like" | "dislike" | undefined>>({});
   // 当前会话的历史消息正在首次加载（无缓存）；此时消息列表只有欢迎语，不能当成新对话空状态
   const isHistoryLoading = currentChatId !== 0 && historyLoadingChatIds.includes(currentChatId);
-  // 骨架屏延迟显示：请求很快返回时不出现，避免一闪而过
-  const [showSkeleton, setShowSkeleton] = useState(false);
+  // 骨架屏立即显示，不做延迟：延迟期间会先闪一下「新对话」页面。
+  // 但一旦显示就至少停留 SKELETON_MIN_DURATION：请求很快返回时骨架屏会一闪而过，观感比不显示更差
+  const [skeletonChatId, setSkeletonChatId] = useState(0);
+  const skeletonStartAtRef = useRef(0);
+  const showSkeleton = skeletonChatId !== 0 && skeletonChatId === currentChatId;
 
   useEffect(() => {
-    setShowSkeleton(false);
-    if (!isHistoryLoading) return;
-    const timer = setTimeout(() => setShowSkeleton(true), 150);
+    if (isHistoryLoading) {
+      if (skeletonChatId !== currentChatId) {
+        skeletonStartAtRef.current = Date.now();
+        setSkeletonChatId(currentChatId);
+      }
+      return;
+    }
+    if (skeletonChatId === 0) return;
+    // 已经切到别的会话：立即撤掉，不在新会话的内容上盖骨架屏
+    if (skeletonChatId !== currentChatId) {
+      setSkeletonChatId(0);
+      return;
+    }
+    const remaining = SKELETON_MIN_DURATION - (Date.now() - skeletonStartAtRef.current);
+    if (remaining <= 0) {
+      setSkeletonChatId(0);
+      return;
+    }
+    const timer = setTimeout(() => setSkeletonChatId(0), remaining);
     return () => clearTimeout(timer);
-  }, [isHistoryLoading]);
+  }, [isHistoryLoading, currentChatId, skeletonChatId]);
 
-  // 是否为新对话空状态（仅有默认欢迎语）
-  const isEmpty = messages.length === 1 && messages[0].role === "assistant";
+  // 是否为新对话空状态（仅有默认欢迎语，且骨架屏已撤走）
+  const isEmpty = !showSkeleton && messages.length === 1 && messages[0].role === "assistant";
   // 已发出请求但还没有任何输出（等首包阶段）
   const isWaiting = isLoading && !currentReasoning && !currentAnswer;
   // 后端正在压缩历史摘要：用明确文案替代通用等待提示
@@ -190,9 +212,9 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
         <div className="mx-auto w-full max-w-820 px-4 pb-16">
           {/* 历史消息首次加载中：骨架屏占位 */}
           {showSkeleton && <HistorySkeleton />}
-  
+
           {/* 新对话空状态引导 */}
-          {isEmpty && !showSkeleton && (
+          {isEmpty && (
             <div className="flex flex-col items-center justify-center min-h-420 pt-60">
               <div className="text-30 font-bold text-color-title mb-10">胖虎</div>
               <div className="text-14 text-color-subtitle mb-36">您身边的智能助手，有什么可以帮您？</div>
@@ -211,8 +233,8 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
             </div>
           )}
   
-          {/* 消息列表 */}
-          {!isEmpty &&
+          {/* 消息列表（骨架屏显示期间不显示占位的欢迎语） */}
+          {!isEmpty && !showSkeleton &&
             messages.map((item, index) => {
               return (
                 <Fragment key={item.id ?? index}>
@@ -296,7 +318,7 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
             })}
   
           {/* 当前流式回答：思考 + 正文同属一条助手消息，思考结束自动折叠 */}
-          {!isEmpty && (isWaiting || currentReasoning || currentAnswer) && (
+          {!isEmpty && !showSkeleton && (isWaiting || currentReasoning || currentAnswer) && (
             <div className="flex items-start gap-10 mt-20">
               <Avatar size={28} src={AvatarImage} className="shrink-0 mt-2">
                 胖虎
