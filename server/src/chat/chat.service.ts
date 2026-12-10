@@ -21,6 +21,12 @@ interface Delta {
   reasoning?: string;
 }
 
+// 滑动窗口最大保留的消息条数（超出部分进入摘要层，而非直接丢弃）
+const MAX_WINDOW_MESSAGES = 20;
+
+// 触发摘要压缩时，窗口内仍保留的最近消息条数（其余较早消息一并转入摘要）
+const SUMMARY_KEEP_RECENT = 6;
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name); // 直接调用
@@ -59,8 +65,9 @@ export class ChatService {
         this.chat.findOneBy({ id: chatId }),
         this.message.find({
           where: { chat: { id: chatId } },
-          order: { timestamp: "DESC" },
-          take: 3, // 多轮对话,获取最近的三条消息
+          // 时间戳相同时用 id 兜底，保证顺序稳定
+          order: { timestamp: "DESC", id: "DESC" },
+          take: MAX_WINDOW_MESSAGES, // 多轮对话，先取最近若干条，后续再按 token 预算与完整回合裁剪
         }),
       ]);
 
@@ -75,41 +82,84 @@ export class ChatService {
             .flat()
         : [];
 
-      // 计算 tokens
+      // 计算 tokens（统一封装，避免口径漂移）
       const tokenizer = get_encoding("cl100k_base"); // 通用编码
-      // https://bailian.console.aliyun.com/?tab=api#/api/?type=model&url=https%3A%2F%2Fhelp.aliyun.com%2Fdocument_detail%2F2868565.html
-      // 各模型上下文预算（超出后从头截断旧消息），未列出的模型统一按 8192 处理
-      const MAX_TOKENS_MAP: Record<string, number> = {
-        "deepseek-v4.1-flash-1017": 8192,
-        "kimi-k3.1-pro": 8192,
-        "glm-5.4": 8192,
-        "qwen3.5:9b": 8192,
-      };
+      const countTokens = (text: string) => tokenizer.encode(text || "").length;
+
       // 未显式指定模型时,由 AI_DEFAULT_MODEL 决定（线上默认 deepseek-v4.1-flash-1017）
       const chatConfig = this.aiService.getChatConfig(model, deepThink);
-      const maxTokens = MAX_TOKENS_MAP[chatConfig.model] ?? 8192;
 
-      // 计算当前 Token 数量
-      let currentTokens = 0;
-      const validMessages = rawMessages.filter(message => {
-        if (!message.role || !message.content) return false;
-        const tokens = tokenizer.encode(message.content).length;
-        currentTokens += tokens;
-        return true;
-      });
+      // 各模型真实上下文窗口（输入上限）。未列出的模型统一按 8192 处理
+      const MODEL_CONTEXT_MAP: Record<string, number> = {
+        "deepseek-v4.1-flash-1017": 32768,
+        "kimi-k3.1-pro": 131072,
+        "glm-5.4": 131072,
+        "qwen3.5:9b": 32768,
+      };
+      const modelContext = MODEL_CONTEXT_MAP[chatConfig.model] ?? 8192;
+      // 从上下文窗口中预留输出空间（预留 25% 给回答，避免输入吃满导致无空间输出）
+      const maxInputTokens = Math.floor(modelContext * 0.75);
 
-      // 截断旧消息
-      while (currentTokens > maxTokens && validMessages.length > 0) {
-        const removed = validMessages.shift();
-        currentTokens -= tokenizer.encode(removed.content).length;
+      // 有效消息（过滤空内容），并统计每条 token
+      const validMessages = rawMessages
+        .filter(message => message?.role && message?.content)
+        .map(message => ({ role: message.role, content: message.content, tokens: countTokens(message.content) }));
+
+      // —— 滑动窗口：只保留最近 N 条，超出部分交给摘要层 ——
+      // overflow 统一按时间正序（最旧在前），下面两处裁剪都用 push 保证顺序一致
+      let windowMessages = validMessages;
+      let overflowMessages: typeof validMessages = [];
+
+      // 按 token 预算从最旧开始截断（若超预算，旧消息转入摘要，而非直接丢弃）
+      let currentTokens = windowMessages.reduce((sum, m) => sum + m.tokens, 0);
+      while (currentTokens > maxInputTokens && windowMessages.length > 0) {
+        const removed = windowMessages.shift()!;
+        currentTokens -= removed.tokens;
+        overflowMessages.push(removed);
       }
 
-      // 确保至少保留一个空消息
-      if (validMessages.length === 0) {
-        validMessages.push({ role: "user", content: "" });
+      // 按「完整回合」对齐：确保第一条不是孤立的 assistant 消息（半回合）
+      // 若裁剪后首条是 assistant，把它也移入摘要，直到首条是 user（或清空）
+      while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
+        const removed = windowMessages.shift()!;
+        currentTokens -= removed.tokens;
+        // 该 assistant 是当前窗口最旧的一条，时间上晚于 overflow 末尾，仍用 push 维持正序
+        overflowMessages.push(removed);
       }
 
-      const messages = validMessages;
+      // 达摘要阈值时，把窗口内较早消息也转入摘要，仅保留最近 SUMMARY_KEEP_RECENT 条在窗口内
+      // （解决「未超 token 窗口、无溢出」时摘要永不更新的问题）
+      // 触发条件：token 溢出产生了 overflow，或取回消息已达窗口上限（说明会话历史已足够长，需持续压缩）
+      const shouldCompress = overflowMessages.length > 0 || latestMessage.length >= MAX_WINDOW_MESSAGES;
+      if (shouldCompress && windowMessages.length > SUMMARY_KEEP_RECENT) {
+        const moveCount = windowMessages.length - SUMMARY_KEEP_RECENT;
+        // 从窗口最旧端移出 moveCount 条，保证剩余首条仍为 user（按回合边界多退少补）
+        const moved = windowMessages.splice(0, moveCount);
+        // 若移出后首条是 assistant，说明切在了半回合中间，继续前移直到首条是 user
+        while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
+          moved.push(windowMessages.shift()!);
+        }
+        overflowMessages.push(...moved);
+      }
+
+      // 组装最终 messages：system 摘要上下文 + 滑动窗口内的原始消息
+      const messages: Array<{ role: "user" | "assistant" | "system"; content: string }> = [];
+
+      if (chat.summary) {
+        messages.push({
+          role: "system",
+          content: `以下是本次对话更早内容的摘要（压缩记忆），请结合它理解上下文，但回答时优先以最近对话为准：\n${chat.summary}`,
+        });
+      }
+
+      for (const m of windowMessages) {
+        messages.push({ role: m.role, content: m.content });
+      }
+
+      // 确保至少保留一条用户消息（极端情况下兜底，避免空请求报错）
+      if (messages.length === 0 || (messages.length === 1 && messages[0].role === "system")) {
+        messages.push({ role: "user", content: "" });
+      }
 
       // 根据 provider 组装统一的流式请求参数
       const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
@@ -184,6 +234,11 @@ export class ChatService {
           message.chat = chat; // 关联 chat 实体
           await this.message.save(message);
 
+          // —— 压缩摘要：把溢出/较早的历史消息压成摘要，异步回写，不阻塞响应 ——
+          if (shouldCompress) {
+            void this.compressHistoryToSummary(chatId, overflowMessages, chat.summary);
+          }
+
           subject.complete();
         } catch (error) {
           if (!abortController.signal.aborted) {
@@ -206,6 +261,45 @@ export class ChatService {
       this.logger.error("Initialization failed:", error);
       subject.error(error);
       return subject.asObservable();
+    }
+  }
+
+  /**
+   * 把滑出窗口的旧消息压缩成摘要并回写 chat.summary（异步，不阻塞主流程）
+   *
+   * @param chatId 会话 ID
+   * @param overflow 滑出滑动窗口的旧消息（按时间正序）
+   * @param existingSummary 已有摘要；存在时在其基础上增量合并
+   *
+   * @description
+   * - 失败只记录日志，不影响主流程（下一轮仍用旧摘要或原始窗口）
+   * - 本地模型（Ollama 等）推理慢且串行排队，摘要生成会拖慢后续请求，这里跳过
+   * - 摘要只保留「对后续对话有价值」的信息，避免无限膨胀
+   */
+  private async compressHistoryToSummary(
+    chatId: number,
+    overflow: Array<{ role: "user" | "assistant"; content: string }>,
+    existingSummary?: string | null
+  ) {
+    try {
+      // 没有溢出内容且已有摘要，无需处理
+      if (overflow.length === 0 && !existingSummary) return;
+
+      // 本地模型跳过摘要压缩（避免串行排队拖慢后续请求）
+      const providerConfig = this.aiService.getDefaultChatConfig();
+      if (providerConfig.provider !== "bailian") {
+        this.logger.debug(`当前为本地模型（${providerConfig.model}），跳过摘要压缩`);
+        return;
+      }
+
+      const summary = await this.aiService.getDialogueSummary(overflow, existingSummary);
+      if (!summary) return;
+
+      const nextSummary = summary.trim().slice(0, 2000);
+      await this.chat.update({ id: chatId }, { summary: nextSummary });
+      this.logger.log(`会话 ${chatId} 摘要已更新（长度 ${nextSummary.length}）`);
+    } catch (error) {
+      this.logger.warn(`会话 ${chatId} 摘要压缩失败（保留旧摘要）：${(error as Error)?.message}`);
     }
   }
   /**

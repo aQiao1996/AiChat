@@ -159,4 +159,61 @@ export class AIService {
   private isBailianModel(model?: string): model is BailianModel {
     return !!model && (BAILIAN_MODELS as readonly string[]).includes(model);
   }
+
+  /**
+   * 把一段历史对话压缩成摘要（用于「压缩摘要 + 滑动窗口」短期记忆）
+   *
+   * @param history 待压缩的历史消息（按时间正序）
+   * @param existingSummary 已有摘要；传入后会在其基础上增量合并，而非从头压缩
+   * @returns 生成的摘要文本；失败时返回 null（由调用方决定是否回退到原文）
+   *
+   * @description
+   * - 统一复用默认模型（与标题生成一致，线上为 deepseek-v4.1-flash-1017）
+   * - 关闭思考，限长输出，避免本地 thinking 模型因长思考链拖慢整个流程
+   * - 摘要只需保留「对后续对话仍有价值」的信息：已确定的目标、关键结论、用户偏好、待办事项
+   */
+  async getDialogueSummary(
+    history: Array<{ role: "user" | "assistant"; content: string }>,
+    existingSummary?: string | null
+  ): Promise<string | null> {
+    const historyText = history
+      .map(item => `${item.role === "user" ? "用户" : "助手"}：${item.content}`)
+      .join("\n");
+
+    if (!historyText.trim()) return null;
+
+    const promptMessages = [
+      {
+        role: "user" as const,
+        content:
+          "你是对话摘要助手。请把下面的对话历史压缩成一段简洁的中文摘要。" +
+          "只保留对后续对话仍有价值的信息：已经确定的目标、关键结论、用户偏好与约束、尚未完成的待办事项。" +
+          "省略寒暄、过程性描述和已经解决且不再相关的细节。",
+      },
+      ...(existingSummary
+        ? [
+            {
+              role: "user" as const,
+              content: `这是此前的对话摘要，请在它基础上合并更新，而不是丢弃：\n${existingSummary}`,
+            },
+          ]
+        : []),
+      { role: "user" as const, content: `需要摘要的对话历史：\n${historyText}` },
+    ];
+
+    const chatConfig = this.getDefaultChatConfig(false);
+    const requestBody = {
+      model: chatConfig.model,
+      messages: promptMessages,
+      max_tokens: 512,
+    } as const;
+
+    const completion = await chatConfig.client.chat.completions.create(
+      requestBody as any,
+      { signal: AbortSignal.timeout(60_000) }
+    );
+
+    const summary = completion.choices[0]?.message?.content?.trim();
+    return summary || null;
+  }
 }

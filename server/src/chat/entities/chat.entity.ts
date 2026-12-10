@@ -21,6 +21,9 @@ export class Chat {
   @Column({ comment: "聊天标题" })
   title?: string;
 
+  @Column({ type: "text", nullable: true, comment: "历史对话摘要（压缩记忆）" })
+  summary?: string | null;
+
   @CreateDateColumn({ comment: "聊天创建时间" })
   createDate: Date;
 }
