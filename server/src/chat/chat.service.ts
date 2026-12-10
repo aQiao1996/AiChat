@@ -10,7 +10,7 @@ import { User } from "src/user/entities/user.entity";
 import type { Repository } from "typeorm";
 import type { Request } from "express";
 import type { CreateChatDto, ChatMessageDto } from "./dto/create-chat.dto";
-import { AIService, type ChatModel } from "src/ai/ai.service";
+import { AIService, type ChatModel, type AIClientConfig } from "src/ai/ai.service";
 
 // 扩展 Delta 类型定义
 interface Delta {
@@ -27,6 +27,76 @@ const MAX_WINDOW_MESSAGES = 20;
 // 触发摘要压缩时，窗口内仍保留的最近消息条数（其余较早消息一并转入摘要）
 const SUMMARY_KEEP_RECENT = 6;
 
+// 摘要本身也占用上下文，除字符上限外再限制 token，确保压缩后的输入预算可控
+const SUMMARY_MAX_TOKENS = 512;
+
+// 每条消息除正文外还有角色、结构等开销，按固定 token 预留
+const MESSAGE_TOKEN_OVERHEAD = 4;
+
+const SUMMARY_CONTEXT_PREFIX =
+  "以下是本次对话更早内容的摘要（压缩记忆），请结合它理解上下文，但回答时优先以最近对话为准：\n";
+const CHAT_INPUT_TOO_LONG_MESSAGE = "当前消息过长，请缩短或拆分后再发送。";
+const CHAT_INPUT_MISSING_MESSAGE = "未找到需要回答的用户消息，请重新发送。";
+
+export interface ChatMemoryMessage {
+  role: "user" | "assistant";
+  content: string;
+  tokens: number;
+}
+
+export interface ChatStreamEvent {
+  type: "reasoning" | "answer" | "complete" | "error" | "status";
+  /** status：summarizing 表示正在压缩历史摘要，ready 表示预处理结束 */
+  stage?: "summarizing" | "ready";
+  content?: string;
+  role: "user" | "assistant";
+}
+
+/**
+ * 生成注入模型上下文的摘要 system 消息
+ */
+export function buildChatSummaryMessage(summary?: string | null): { role: "system"; content: string } | null {
+  return summary ? { role: "system", content: `${SUMMARY_CONTEXT_PREFIX}${summary}` } : null;
+}
+
+/**
+ * 按 token 预算从最旧端裁剪消息，最新用户消息及其后的消息不可裁剪
+ * @returns 原始窗口、按时间正序的溢出消息，以及是否仍超预算/是否存在用户消息
+ */
+export function trimChatMemoryMessages(messages: ChatMemoryMessage[], maxTokens: number) {
+  const windowMessages = [...messages];
+  const overflowMessages: ChatMemoryMessage[] = [];
+  const getLastUserIndex = () => windowMessages.map(item => item.role).lastIndexOf("user");
+  let tokenCount = windowMessages.reduce((sum, item) => sum + item.tokens + MESSAGE_TOKEN_OVERHEAD, 0);
+
+  while (tokenCount > maxTokens) {
+    const lastUserIndex = getLastUserIndex();
+    // 首条就是最新用户消息时不能再裁剪，避免把当前问题删掉后发送空请求
+    if (windowMessages.length === 0 || lastUserIndex === 0) break;
+
+    const removed = windowMessages.shift()!;
+    tokenCount -= removed.tokens + MESSAGE_TOKEN_OVERHEAD;
+    overflowMessages.push(removed);
+  }
+
+  return {
+    windowMessages,
+    overflowMessages,
+    tokenCount,
+    exceedsBudget: tokenCount > maxTokens,
+    hasCurrentUser: getLastUserIndex() >= 0,
+  };
+}
+
+/**
+ * 统计最新用户消息及其后消息的最低 token 需求
+ */
+export function getCurrentUserMinTokens(messages: ChatMemoryMessage[]): number {
+  const lastUserIndex = messages.map(item => item.role).lastIndexOf("user");
+  if (lastUserIndex < 0) return 0;
+  return messages.slice(lastUserIndex).reduce((sum, item) => sum + item.tokens + MESSAGE_TOKEN_OVERHEAD, 0);
+}
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name); // 直接调用
@@ -38,32 +108,60 @@ export class ChatService {
   ) {}
 
   /**
+   * 输入无法安全放入模型上下文时，通过 SSE 返回可展示的错误，而不是发送空用户消息
+   */
+  private emitChatInputError(subject: Subject<{ data: ChatStreamEvent }>, content: string) {
+    subject.next({ data: { type: "error", content, role: "assistant" } });
+    subject.complete();
+  }
+
+  /**
    * 创建聊天流式响应
    *
    * @param chatId - 聊天ID
    * @param model - 模型名称，默认 deepseek-v4.1-flash-1017，可选 kimi-k3.1-pro / glm-5.4
-   * @returns Observable 流,包含 reasoning(思考过程)和 answer(回答内容)
+   * @returns Observable 流,包含 reasoning(思考过程)、answer(回答内容)和 status(预处理阶段)
    * @throws Error 当找不到对应的聊天记录时
    *
    * @description
    * 该方法创建一个流式的聊天响应:
-   * - 查询聊天记录和最新消息
+   * - 订阅后立即建立 SSE，再查询记录、压缩摘要，因此前端能实时收到压缩状态
    * - 使用 OpenAI API 创建流式对话
-   * - 处理超时控制(30秒)
-   * - 解析并发送思考过程和回答内容
+   * - 处理超时控制
+   * - 解析并发送思考过程、回答内容和阶段状态
    * - 错误处理和资源清理
    */
-  async createChatStream(chatId: number, model: ChatModel | undefined, deepThink: boolean | undefined, request: Request) {
-    const subject = new Subject<{
-      // Nest SSE 标准消息格式：SseStream 只把 data 字段输出为 SSE 数据（type 留在 data 内，供前端 onmessage 解析），
-      // 不要把 type 提到外层——那会被当作 SSE 事件名，导致前端 onmessage 收不到
-      data: {
-        type: "reasoning" | "answer" | "complete";
-        content?: string;
-        role: "user" | "assistant";
-      };
-    }>();
+  createChatStream(
+    chatId: number,
+    model: ChatModel | undefined,
+    deepThink: boolean | undefined,
+    request: Request
+  ): Observable<{ data: ChatStreamEvent }> {
+    const subject = new Subject<{ data: ChatStreamEvent }>();
+    const abortController = new AbortController();
 
+    return new Observable(observer => {
+      const subscription = subject.subscribe(observer);
+      // 订阅后才启动异步处理，确保压缩阶段事件不会在 SSE 建立前丢失
+      void this.runChatStream(chatId, model, deepThink, request, subject, abortController);
+      return () => {
+        abortController.abort();
+        subscription.unsubscribe();
+      };
+    });
+  }
+
+  /**
+   * 执行查询、历史压缩和模型流式请求
+   */
+  private async runChatStream(
+    chatId: number,
+    model: ChatModel | undefined,
+    deepThink: boolean | undefined,
+    request: Request,
+    subject: Subject<{ data: ChatStreamEvent }>,
+    abortController: AbortController
+  ) {
     try {
       // 强制校验会话归属当前用户，防止遍历 chatId 越权读取他人对话上下文
       const token = request.get("authorization");
@@ -110,64 +208,120 @@ export class ChatService {
       const maxInputTokens = Math.floor(modelContext * 0.75);
 
       // 有效消息（过滤空内容），并统计每条 token
-      const validMessages = rawMessages
+      const validMessages: ChatMemoryMessage[] = rawMessages
         .filter(message => message?.role && message?.content)
         .map(message => ({ role: message.role, content: message.content, tokens: countTokens(message.content) }));
 
-      // —— 滑动窗口：只保留最近 N 条，超出部分交给摘要层 ——
-      // overflow 统一按时间正序（最旧在前），下面两处裁剪都用 push 保证顺序一致
-      let windowMessages = validMessages;
-      let overflowMessages: typeof validMessages = [];
-
-      // 按 token 预算从最旧开始截断（若超预算，旧消息转入摘要，而非直接丢弃）
-      let currentTokens = windowMessages.reduce((sum, m) => sum + m.tokens, 0);
-      while (currentTokens > maxInputTokens && windowMessages.length > 0) {
-        const removed = windowMessages.shift()!;
-        currentTokens -= removed.tokens;
-        overflowMessages.push(removed);
+      // 最新用户消息拥有最高优先级：不存在时不再发送空消息，单条超限时直接提示用户
+      const currentUserMinTokens = getCurrentUserMinTokens(validMessages);
+      if (currentUserMinTokens === 0) {
+        this.emitChatInputError(subject, CHAT_INPUT_MISSING_MESSAGE);
+        return;
+      }
+      if (currentUserMinTokens > maxInputTokens) {
+        this.emitChatInputError(subject, CHAT_INPUT_TOO_LONG_MESSAGE);
+        return;
       }
 
-      // 按「完整回合」对齐：确保第一条不是孤立的 assistant 消息（半回合）
-      // 若裁剪后首条是 assistant，把它也移入摘要，直到首条是 user（或清空）
-      while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
-        const removed = windowMessages.shift()!;
-        currentTokens -= removed.tokens;
-        // 该 assistant 是当前窗口最旧的一条，时间上晚于 overflow 末尾，仍用 push 维持正序
-        overflowMessages.push(removed);
-      }
+      const existingSummaryMessage = buildChatSummaryMessage(chat.summary);
+      const existingSummaryTokens = existingSummaryMessage
+        ? countTokens(existingSummaryMessage.content) + MESSAGE_TOKEN_OVERHEAD
+        : 0;
 
-      // 达摘要阈值时，把窗口内较早消息也转入摘要，仅保留最近 SUMMARY_KEEP_RECENT 条在窗口内
-      // （解决「未超 token 窗口、无溢出」时摘要永不更新的问题）
-      // 触发条件：token 溢出产生了 overflow，或取回消息已达窗口上限（说明会话历史已足够长，需持续压缩）
-      const shouldCompress = overflowMessages.length > 0 || latestMessage.length >= MAX_WINDOW_MESSAGES;
-      if (shouldCompress && windowMessages.length > SUMMARY_KEEP_RECENT) {
-        const moveCount = windowMessages.length - SUMMARY_KEEP_RECENT;
-        // 从窗口最旧端移出 moveCount 条，保证剩余首条仍为 user（按回合边界多退少补）
-        const moved = windowMessages.splice(0, moveCount);
-        // 若移出后首条是 assistant，说明切在了半回合中间，继续前移直到首条是 user
-        while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
-          moved.push(windowMessages.shift()!);
+      // 先按现有摘要占用做一次预算检查，确定本轮是否需要压缩
+      const preliminaryPlan = trimChatMemoryMessages(validMessages, maxInputTokens - existingSummaryTokens);
+      const shouldCompress =
+        preliminaryPlan.overflowMessages.length > 0 ||
+        preliminaryPlan.exceedsBudget ||
+        latestMessage.length >= MAX_WINDOW_MESSAGES;
+
+      let windowMessages: ChatMemoryMessage[];
+      let effectiveSummary = chat.summary;
+
+      if (!shouldCompress) {
+        windowMessages = preliminaryPlan.windowMessages;
+      } else {
+        const summaryPrefixTokens = countTokens(SUMMARY_CONTEXT_PREFIX) + MESSAGE_TOKEN_OVERHEAD;
+        // 当前问题优先于摘要：空间不足时缩小甚至放弃摘要，也不裁掉最新用户消息
+        const summaryTokenBudget = Math.min(
+          SUMMARY_MAX_TOKENS,
+          Math.max(0, maxInputTokens - currentUserMinTokens - summaryPrefixTokens)
+        );
+        const summaryReserveTokens =
+          summaryTokenBudget > 0 ? summaryPrefixTokens + summaryTokenBudget : 0;
+
+        // 压缩前就为“前缀 + 限长后的摘要”预留空间，避免生成摘要后再次挤出本轮窗口
+        const memoryPlan = trimChatMemoryMessages(validMessages, maxInputTokens - summaryReserveTokens);
+        if (memoryPlan.exceedsBudget) {
+          this.emitChatInputError(subject, CHAT_INPUT_TOO_LONG_MESSAGE);
+        return;
         }
-        overflowMessages.push(...moved);
+
+        windowMessages = memoryPlan.windowMessages;
+        const overflowMessages = [...memoryPlan.overflowMessages];
+
+        // 按「完整回合」对齐：确保第一条不是孤立的 assistant 消息（半回合）
+        while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
+          overflowMessages.push(windowMessages.shift()!);
+        }
+
+        // 达摘要阈值时，把窗口内较早消息也转入摘要，仅保留最近 SUMMARY_KEEP_RECENT 条
+        if (windowMessages.length > SUMMARY_KEEP_RECENT) {
+          const moved = windowMessages.splice(0, windowMessages.length - SUMMARY_KEEP_RECENT);
+          // 若移出后首条是 assistant，继续前移直到首条是 user
+          while (windowMessages.length > 0 && windowMessages[0].role === "assistant") {
+            moved.push(windowMessages.shift()!);
+          }
+          overflowMessages.push(...moved);
+        }
+
+        // 关键顺序：本轮请求前先完成压缩，新摘要立即参与当前回答，不再回答后才补写
+        if (summaryTokenBudget > 0 && overflowMessages.length > 0) {
+          subject.next({ data: { type: "status", stage: "summarizing", role: "assistant" } });
+          const nextSummary = await this.compressHistoryToSummary(
+            chatId,
+            overflowMessages,
+            chat.summary,
+            chatConfig,
+            summaryTokenBudget,
+            countTokens
+          );
+          // 无论摘要成功还是失败都结束压缩状态，避免前端一直显示“整理中”
+          subject.next({ data: { type: "status", stage: "ready", role: "assistant" } });
+          effectiveSummary = nextSummary ?? chat.summary;
+        } else {
+          effectiveSummary = summaryTokenBudget > 0 ? chat.summary : null;
+        }
       }
+
+      // 摘要失败时旧摘要可能偏大，按实际大小再校验一次；空间不足时优先放弃摘要
+      const summaryTokens = effectiveSummary
+        ? countTokens(buildChatSummaryMessage(effectiveSummary)!.content) + MESSAGE_TOKEN_OVERHEAD
+        : 0;
+      let finalPlan = trimChatMemoryMessages(windowMessages, maxInputTokens - summaryTokens);
+      if (finalPlan.exceedsBudget && effectiveSummary) {
+        effectiveSummary = null;
+        finalPlan = trimChatMemoryMessages(windowMessages, maxInputTokens);
+      }
+      if (finalPlan.exceedsBudget) {
+        this.emitChatInputError(subject, CHAT_INPUT_TOO_LONG_MESSAGE);
+        return;
+      }
+      if (!finalPlan.hasCurrentUser) {
+        this.emitChatInputError(subject, CHAT_INPUT_MISSING_MESSAGE);
+        return;
+      }
+      windowMessages = finalPlan.windowMessages;
 
       // 组装最终 messages：system 摘要上下文 + 滑动窗口内的原始消息
       const messages: Array<{ role: "user" | "assistant" | "system"; content: string }> = [];
-
-      if (chat.summary) {
-        messages.push({
-          role: "system",
-          content: `以下是本次对话更早内容的摘要（压缩记忆），请结合它理解上下文，但回答时优先以最近对话为准：\n${chat.summary}`,
-        });
+      const finalSummaryMessage = buildChatSummaryMessage(effectiveSummary);
+      if (finalSummaryMessage) {
+        messages.push(finalSummaryMessage);
       }
 
       for (const m of windowMessages) {
         messages.push({ role: m.role, content: m.content });
-      }
-
-      // 确保至少保留一条用户消息（极端情况下兜底，避免空请求报错）
-      if (messages.length === 0 || (messages.length === 1 && messages[0].role === "system")) {
-        messages.push({ role: "user", content: "" });
       }
 
       // 根据 provider 组装统一的流式请求参数
@@ -184,7 +338,9 @@ export class ChatService {
 
       // AbortController 超时控制（必须在发起请求前建好，才能真正取消上游）
       // 注意：本地 thinking 模型首 token 可能要 1~3 分钟（思考链很长），30s 会误杀，这里放宽到 180s
-      const abortController = new AbortController();
+      // 压缩期间用户可能已停止生成，不再发起主模型请求
+      if (abortController.signal.aborted) return;
+
       const timeout = setTimeout(() => {
         abortController.abort("Stream timeout after 180 seconds");
       }, 180000);
@@ -241,11 +397,6 @@ export class ChatService {
           message.chat = chat; // 关联 chat 实体
           await this.message.save(message);
 
-          // —— 压缩摘要：把溢出/较早的历史消息压成摘要，异步回写，不阻塞响应 ——
-          if (shouldCompress) {
-            void this.compressHistoryToSummary(chatId, overflowMessages, chat.summary);
-          }
-
           subject.complete();
         } catch (error) {
           if (!abortController.signal.aborted) {
@@ -256,57 +407,72 @@ export class ChatService {
           clearTimeout(timeout);
         }
       })();
-
-      return new Observable(observer => {
-        const sub = subject.subscribe(observer);
-        return () => {
-          abortController.abort();
-          sub.unsubscribe();
-        };
-      });
     } catch (error) {
       this.logger.error("Initialization failed:", error);
       subject.error(error);
-      return subject.asObservable();
     }
   }
 
   /**
-   * 把滑出窗口的旧消息压缩成摘要并回写 chat.summary（异步，不阻塞主流程）
+   * 限制摘要 token 数，在字符上限之外保证摘要本身不会挤占当前问题的输入空间
+   */
+  private limitSummaryTokens(summary: string, maxTokens: number, countTokens: (text: string) => number): string {
+    if (maxTokens <= 0) return "";
+    if (countTokens(summary) <= maxTokens) return summary;
+
+    // 二分查找满足 token 预算的最长前缀
+    let low = 0;
+    let high = summary.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (countTokens(summary.slice(0, middle)) <= maxTokens) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return summary.slice(0, low).trim();
+  }
+
+  /**
+   * 把滑出窗口的旧消息压缩成摘要并回写 chat.summary，供本轮请求立即使用
    *
    * @param chatId 会话 ID
    * @param overflow 滑出滑动窗口的旧消息（按时间正序）
    * @param existingSummary 已有摘要；存在时在其基础上增量合并
+   * @param chatConfig 当前对话的模型配置，本地与云端模型均可生成摘要
+   * @param maxTokens 摘要允许占用的最大 token 数
+   * @param countTokens 与主请求一致的 token 计数方法
+   * @returns 成功返回已限长并写入数据库的新摘要；失败返回 null，由调用方保留旧摘要降级
    *
    * @description
-   * - 失败只记录日志，不影响主流程（下一轮仍用旧摘要或原始窗口）
-   * - 本地模型（Ollama 等）推理慢且串行排队，摘要生成会拖慢后续请求，这里跳过
+   * - 失败只记录日志，不影响主流程
+   * - 摘要跟随当前对话模型，本地 thinking 模型由 AIService 关闭思考
    * - 摘要只保留「对后续对话有价值」的信息，避免无限膨胀
    */
   private async compressHistoryToSummary(
     chatId: number,
-    overflow: Array<{ role: "user" | "assistant"; content: string }>,
-    existingSummary?: string | null
-  ) {
+    overflow: ChatMemoryMessage[],
+    existingSummary: string | null | undefined,
+    chatConfig: AIClientConfig,
+    maxTokens: number,
+    countTokens: (text: string) => number
+  ): Promise<string | null> {
+    if (overflow.length === 0) return null;
+
     try {
-      // 没有溢出内容且已有摘要，无需处理
-      if (overflow.length === 0 && !existingSummary) return;
+      const summary = await this.aiService.getDialogueSummary(overflow, existingSummary, chatConfig);
+      if (!summary) return null;
 
-      // 本地模型跳过摘要压缩（避免串行排队拖慢后续请求）
-      const providerConfig = this.aiService.getDefaultChatConfig();
-      if (providerConfig.provider !== "bailian") {
-        this.logger.debug(`当前为本地模型（${providerConfig.model}），跳过摘要压缩`);
-        return;
-      }
+      const nextSummary = this.limitSummaryTokens(summary.trim().slice(0, 2000), maxTokens, countTokens);
+      if (!nextSummary) return null;
 
-      const summary = await this.aiService.getDialogueSummary(overflow, existingSummary);
-      if (!summary) return;
-
-      const nextSummary = summary.trim().slice(0, 2000);
       await this.chat.update({ id: chatId }, { summary: nextSummary });
       this.logger.log(`会话 ${chatId} 摘要已更新（长度 ${nextSummary.length}）`);
+      return nextSummary;
     } catch (error) {
       this.logger.warn(`会话 ${chatId} 摘要压缩失败（保留旧摘要）：${(error as Error)?.message}`);
+      return null;
     }
   }
   /**

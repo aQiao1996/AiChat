@@ -18,6 +18,8 @@ import {
   setCurrentStreamId,
   addStreamingChatId,
   removeStreamingChatId,
+  addSummarizingChatId,
+  removeSummarizingChatId,
   updateStreamContent,
   clearStreamContent,
 } from "@/store/modules/chat";
@@ -59,6 +61,7 @@ const Home = () => {
       es.close();
       streamMapRef.current.delete(targetId);
       dispatch(removeStreamingChatId(targetId));
+      dispatch(removeSummarizingChatId(targetId));
       dispatch(clearStreamContent(targetId));
     }
   };
@@ -130,10 +133,12 @@ const Home = () => {
    * @description 使用 EventSource 建立与服务器的流式连接,处理聊天消息的实时接收和状态更新
    * @param {IStreamParams} params - 包含聊天ID和模型参数
    * @remarks
-   * - 处理三种消息类型:
+   * - 处理五种消息类型:
+   *   - status: 历史摘要压缩等预处理阶段
    *   - reasoning: AI思考过程
    *   - answer: AI回答内容
    *   - complete: 回答完成
+   *   - error: 输入超限等可展示错误
    * - 记录并计算AI思考时间
    * - 更新UI状态(loading、按钮等)
    * - 保存聊天历史记录
@@ -181,10 +186,16 @@ const Home = () => {
     };
     // onmessage
     eventSource.onmessage = function (this, event) {
-      const { type, content, role } = JSON.parse(event.data || "{}");
+      const { type, content, role, stage } = JSON.parse(event.data || "{}");
       // 用户已切换到其它会话：本条流转为后台模式，只累积内容不再刷新当前 UI，
       // 但持续把内容写入 streamContent（按会话缓存），切回时恢复显示，避免回答串台/丢失。
       const isBackground = getCurrentChatId() !== streamChatId;
+
+      // 历史摘要压缩阶段：按会话记录，后台压缩时切回也能看到正确提示
+      if (type === "status") {
+        dispatch(stage === "summarizing" ? addSummarizingChatId(streamChatId) : removeSummarizingChatId(streamChatId));
+        return;
+      }
 
       // 思考
       if (type === "reasoning") {
@@ -217,11 +228,25 @@ const Home = () => {
           dispatch(updateCurrentMessage({ content: answerResult, type }));
         }
       }
+      // 输入超限等可预期错误：展示后端给出的具体原因，不再统一提示网络异常
+      if (type === "error") {
+        eventSource.close();
+        streamMapRef.current.delete(streamChatId);
+        dispatch(removeStreamingChatId(streamChatId));
+        dispatch(removeSummarizingChatId(streamChatId));
+        dispatch(clearStreamContent(streamChatId));
+        if (!isBackground) {
+          dispatch(setActiveMessages({ chatId: streamChatId }));
+          messageApi.error(content || "消息处理失败，请稍后重试");
+        }
+        return;
+      }
       // 回答完成
       if (type === "complete") {
         eventSource.close();
         streamMapRef.current.delete(streamChatId);
         dispatch(removeStreamingChatId(streamChatId));
+        dispatch(removeSummarizingChatId(streamChatId));
         dispatch(clearStreamContent(streamChatId));
         // 组装最终回答消息（含思考内容与用时）
         const messageItem: IMessage = { content: answerResult, role };
@@ -246,6 +271,7 @@ const Home = () => {
       eventSource.close();
       streamMapRef.current.delete(streamChatId);
       dispatch(removeStreamingChatId(streamChatId));
+      dispatch(removeSummarizingChatId(streamChatId));
       dispatch(clearStreamContent(streamChatId));
       const isBackground = getCurrentChatId() !== streamChatId;
       if (!isBackground) {

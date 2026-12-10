@@ -1,6 +1,6 @@
 import { ConfigService } from "@nestjs/config";
 import { InternalServerErrorException } from "@nestjs/common";
-import { AIService } from "./ai.service";
+import { AIService, type AIClientConfig } from "./ai.service";
 
 describe("AIService", () => {
   const createConfigService = (values: Record<string, string | undefined>) =>
@@ -72,5 +72,42 @@ describe("AIService", () => {
 
     expect(() => service.getDefaultChatConfig()).toThrow(InternalServerErrorException);
     expect(() => service.getDefaultChatConfig()).toThrow("缺少 AI 配置项: DATABASE_DASHSCOPE_API_KEY");
+  });
+
+  it("uses the provided local config for summaries and disables thinking", async () => {
+    const create = jest.fn().mockResolvedValue({ choices: [{ message: { content: "LOCAL_SUMMARY" } }] });
+    const client = { chat: { completions: { create } } };
+    const config = {
+      client,
+      provider: "openai_compatible",
+      model: "local-model",
+      reasoningEffort: "high",
+    } as unknown as AIClientConfig;
+    const service = new AIService(createConfigService(bailianEnv));
+
+    const summary = await service.getDialogueSummary([{ role: "user", content: "问题" }], "旧摘要", config);
+
+    expect(summary).toBe("LOCAL_SUMMARY");
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({
+      model: "local-model",
+      max_tokens: 512,
+      reasoning_effort: "none",
+    });
+  });
+
+  it("does not send reasoning_effort for a bailian summary", async () => {
+    const create = jest.fn().mockResolvedValue({ choices: [{ message: { content: "CLOUD_SUMMARY" } }] });
+    const config = {
+      client: { chat: { completions: { create } } },
+      provider: "bailian",
+      model: "deepseek-v4.1-flash-1017",
+    } as unknown as AIClientConfig;
+    const service = new AIService(createConfigService(bailianEnv));
+
+    await service.getDialogueSummary([{ role: "user", content: "问题" }], null, config);
+
+    expect(create.mock.calls[0][0].model).toBe("deepseek-v4.1-flash-1017");
+    expect(create.mock.calls[0][0]).not.toHaveProperty("reasoning_effort");
   });
 });

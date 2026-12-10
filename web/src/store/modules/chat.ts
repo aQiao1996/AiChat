@@ -50,6 +50,8 @@ interface IChatStore {
   streamingChatIds: number[];
   // 正在拉取历史消息的会话 id 集合（仅首次打开、无缓存的会话），内容区据此显示骨架屏
   historyLoadingChatIds: number[];
+  // 正在压缩历史摘要的会话 id 集合，内容区据此显示“正在整理历史对话…”
+  summarizingChatIds: number[];
   // 按会话缓存的流式中间态（思考/回答进行中的内容），切走不丢、切回恢复显示
   streamContent: Record<number, IStreamContent>;
 }
@@ -84,6 +86,7 @@ const initialState: IChatStore = {
   currentStreamId: "", // 当前流式回答标识
   streamingChatIds: [], // 正在流式回答的会话 id 集合
   historyLoadingChatIds: [], // 正在拉取历史消息的会话 id 集合
+  summarizingChatIds: [], // 正在压缩历史摘要的会话 id 集合
   streamContent: {}, // 按会话缓存的流式中间态
 };
 
@@ -277,6 +280,15 @@ const chatStore = createSlice({
     removeStreamingChatId(state, { payload }: { payload: number }) {
       state.streamingChatIds = state.streamingChatIds.filter(id => id !== payload);
     },
+    /** 标记某会话开始 / 结束压缩历史摘要 */
+    addSummarizingChatId(state, { payload }: { payload: number }) {
+      if (!state.summarizingChatIds.includes(payload)) {
+        state.summarizingChatIds.push(payload);
+      }
+    },
+    removeSummarizingChatId(state, { payload }: { payload: number }) {
+      state.summarizingChatIds = state.summarizingChatIds.filter(id => id !== payload);
+    },
     /** 标记某会话的历史消息开始 / 结束拉取 */
     addHistoryLoadingChatId(state, { payload }: { payload: number }) {
       if (!state.historyLoadingChatIds.includes(payload)) {
@@ -328,6 +340,7 @@ const chatStore = createSlice({
       state.currentStreamId = "";
       state.streamingChatIds = [];
       state.historyLoadingChatIds = [];
+      state.summarizingChatIds = [];
       state.streamContent = {};
     },
   },
@@ -347,6 +360,8 @@ export const {
   setCurrentStreamId,
   addStreamingChatId,
   removeStreamingChatId,
+  addSummarizingChatId,
+  removeSummarizingChatId,
   addHistoryLoadingChatId,
   removeHistoryLoadingChatId,
   updateStreamContent,

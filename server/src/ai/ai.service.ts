@@ -165,16 +165,19 @@ export class AIService {
    *
    * @param history 待压缩的历史消息（按时间正序）
    * @param existingSummary 已有摘要；传入后会在其基础上增量合并，而非从头压缩
+   * @param chatConfig 当前对话的模型配置；未传时沿用默认配置，本地模型不再跳过摘要
    * @returns 生成的摘要文本；失败时返回 null（由调用方决定是否回退到原文）
    *
    * @description
-   * - 统一复用默认模型（与标题生成一致，线上为 deepseek-v4.1-flash-1017）
-   * - 关闭思考，限长输出，避免本地 thinking 模型因长思考链拖慢整个流程
+   * - 摘要跟随当前对话模型，避免默认模型为本地模型时错误跳过压缩
+   * - 本地 OpenAI compatible 模型关闭思考，云端百炼模型不传该参数
+   * - 限长输出，避免本地 thinking 模型因长思考链拖慢整个流程
    * - 摘要只需保留「对后续对话仍有价值」的信息：已确定的目标、关键结论、用户偏好、待办事项
    */
   async getDialogueSummary(
     history: Array<{ role: "user" | "assistant"; content: string }>,
-    existingSummary?: string | null
+    existingSummary?: string | null,
+    chatConfig: AIClientConfig = this.getDefaultChatConfig(false)
   ): Promise<string | null> {
     const historyText = history
       .map(item => `${item.role === "user" ? "用户" : "助手"}：${item.content}`)
@@ -201,17 +204,21 @@ export class AIService {
       { role: "user" as const, content: `需要摘要的对话历史：\n${historyText}` },
     ];
 
-    const chatConfig = this.getDefaultChatConfig(false);
-    const requestBody = {
+    const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model: chatConfig.model,
       messages: promptMessages,
       max_tokens: 512,
-    } as const;
+    };
 
-    const completion = await chatConfig.client.chat.completions.create(
-      requestBody as any,
-      { signal: AbortSignal.timeout(60_000) }
-    );
+    if (chatConfig.provider === "openai_compatible") {
+      // 摘要只需要短输出，无论主对话是否开启思考，本地摘要都显式关闭
+      requestBody.reasoning_effort =
+        "none" as OpenAI.Chat.Completions.ChatCompletionCreateParams["reasoning_effort"];
+    }
+
+    const completion = await chatConfig.client.chat.completions.create(requestBody, {
+      signal: AbortSignal.timeout(60_000),
+    });
 
     const summary = completion.choices[0]?.message?.content?.trim();
     return summary || null;

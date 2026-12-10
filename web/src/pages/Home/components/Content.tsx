@@ -78,6 +78,7 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
     deepThink,
     currentStreamId,
     historyLoadingChatIds,
+    summarizingChatIds,
   } = useAppSelector(state => state.chat);
   const { currentChatId } = useAppSelector(state => state.user);
   const [messageApi, contextHolder] = message.useMessage();
@@ -99,6 +100,8 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
   const isEmpty = messages.length === 1 && messages[0].role === "assistant";
   // 已发出请求但还没有任何输出（等首包阶段）
   const isWaiting = isLoading && !currentReasoning && !currentAnswer;
+  // 后端正在压缩历史摘要：用明确文案替代通用等待提示
+  const isSummarizing = currentChatId !== 0 && summarizingChatIds.includes(currentChatId);
   // 最后一条助手消息（操作按钮只挂在它下面）
   const lastAssistantIndex = messages.reduce((acc, item, index) => (item.role === "assistant" ? index : acc), -1);
 
@@ -302,9 +305,19 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
                 <div className="text-12 text-color-paragraph mb-4">胖虎</div>
                 {/* 等首包：三点占位，让发送瞬间就有反馈 */}
                 {isWaiting && (
-                  <div className="flex items-center gap-8 h-28 text-13 text-color-subtitle">
+                  <div
+                    className="flex items-center gap-8 h-28 text-13 text-color-subtitle"
+                    role="status"
+                    aria-live="polite"
+                  >
                     <TypingDots />
-                    <span>{deepThink ? "正在思考…" : "正在生成回答…"}</span>
+                    <span>
+                      {isSummarizing
+                        ? "正在整理历史对话…"
+                        : deepThink
+                          ? "正在思考…"
+                          : "正在生成回答…"}
+                    </span>
                   </div>
                 )}
                 {currentReasoning && (
