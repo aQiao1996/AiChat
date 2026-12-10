@@ -9,6 +9,8 @@ import viteCompression from "vite-plugin-compression";
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd());
+  // 本地后端地址：优先取 .env 中的 VITE_APP_BASE_API_URL，默认指向 docker 运行的 backend
+  const apiTarget = env.VITE_APP_BASE_API_URL || "http://127.0.0.1:3002";
   return {
     base: "/ai-chat", // 基础公共路径
     resolve: {
@@ -29,9 +31,20 @@ export default defineConfig(({ mode, command }) => {
         // vite 可以在package.json中进行配置--debug "dev": "vite --debug", // 加了 --debug 启用 Vite 的调试模式 可以看 proxy 进行转换以后的 url
         // webpack 配置logLevel
         "/dev-api": {
-          target: env.VITE_APP_BASE_API_URL,
+          target: apiTarget,
           changeOrigin: true,
           rewrite: p => p.replace(/^\/dev-api/, ""),
+        },
+      },
+    },
+    // vite preview 不会复用 server.proxy，需要单独配置，否则预览环境请求 /api 会 404
+    preview: {
+      port: 4173,
+      proxy: {
+        "/api": {
+          target: apiTarget,
+          changeOrigin: true,
+          rewrite: p => p.replace(/^\/api/, ""),
         },
       },
     },

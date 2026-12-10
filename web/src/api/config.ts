@@ -213,7 +213,10 @@ const fetchRequest = async <T>(url: string, options: FetchOptions = {}): Promise
   const { method = "GET", headers, body, timeout = 10000 } = options;
 
   // 应用请求拦截器
-  const requestUrl = import.meta.env.VITE_APP_BASE_URL + url; // 添加前缀
+  // 注意：未注入 VITE_APP_BASE_URL 时（例如本地直接 vite build / preview），会拼成 "undefined/user/login"
+  // 这里兜底为 /api，避免请求地址失效
+  const baseUrl = (import.meta.env.VITE_APP_BASE_URL || "/api").replace(/\/$/, "");
+  const requestUrl = baseUrl + url; // 添加前缀
   const { url: finalUrl, options: finalOptions } = await requestInterceptor(requestUrl, {
     ...defaultOptions,
     ...options,

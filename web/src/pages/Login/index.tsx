@@ -13,6 +13,10 @@ type LoginType = "account";
 
 const items: TabsProps["items"] = [{ key: "account", label: "账号密码登录" }];
 
+/** reCAPTCHA site key：为空时说明未配置，登录流程跳过人机验证（后端 /user/recaptcha 同理未启用） */
+const RECAPTCHA_SITE_KEY = import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_SITE_KEY;
+const recaptchaEnabled = Boolean(RECAPTCHA_SITE_KEY && String(RECAPTCHA_SITE_KEY).trim());
+
 const Page = () => {
   const [loginType, setLoginType] = useState<LoginType>("account");
   const { token } = theme.useToken();
@@ -32,10 +36,13 @@ const Page = () => {
    * @returns 验证结果
    * @throws 当验证失败时抛出错误信息
    * @description 调用 reCAPTCHA 进行验证，成功后返回 true，失败则返回 false
+   *              未配置 site key 时直接放行，避免登录按钮点击后无任何反馈
    */
   const handleReCaptchaVerify = useCallback(async () => {
+    if (!recaptchaEnabled) return true;
     if (!executeRecaptcha) {
-      console.log("reCAPTCHA 未加载完成");
+      console.warn("reCAPTCHA 未加载完成");
+      messageApi.error("人机验证脚本未加载，请刷新页面或检查网络后重试");
       return false;
     }
     try {
@@ -48,7 +55,7 @@ const Page = () => {
       messageApi.error("reCAPTCHA 验证失败，请重试");
       return false;
     }
-  }, [executeRecaptcha]);
+  }, [executeRecaptcha, messageApi]);
 
   /**
    * 处理登录表单提交
@@ -57,14 +64,20 @@ const Page = () => {
    * @description 执行登录操作，成功后设置token并跳转到首页，失败则显示错误信息
    */
   const onFinish = async (values: ILoginParams) => {
-    const isVerified = await handleReCaptchaVerify();
-    if (!isVerified) return;
-    const { data } = await dispatch(login(values)).unwrap();
-    dispatch(setToken(data.token));
-    messageApi.success("登录成功");
-    setTimeout(() => {
-      navigate("/home");
-    }, 1000);
+    try {
+      const isVerified = await handleReCaptchaVerify();
+      if (!isVerified) return;
+      const { data } = await dispatch(login(values)).unwrap();
+      dispatch(setToken(data.token));
+      messageApi.success("登录成功");
+      setTimeout(() => {
+        navigate("/home");
+      }, 1000);
+    } catch (error: any) {
+      // 登录接口失败时给出可见反馈，避免按钮"点了没反应"
+      console.error("登录失败", error);
+      messageApi.error(error?.message || "登录失败，请稍后重试");
+    }
   };
 
   return (
@@ -117,11 +130,19 @@ const Page = () => {
 };
 
 export default () => {
+  // 未配置 site key 时不挂载 GoogleReCaptchaProvider（否则会打印 "recaptcha key not provided" 警告）
+  if (!recaptchaEnabled) {
+    return (
+      <ProConfigProvider dark>
+        <Page />
+      </ProConfigProvider>
+    );
+  }
   return (
     <ProConfigProvider dark>
       {/* 谷歌人机验证 v3 */}
       <GoogleReCaptchaProvider
-        reCaptchaKey={import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_SITE_KEY}
+        reCaptchaKey={RECAPTCHA_SITE_KEY}
         scriptProps={{
           async: true, // 异步加载
           defer: true, // 延迟加载
