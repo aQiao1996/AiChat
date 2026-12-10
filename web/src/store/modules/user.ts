@@ -30,8 +30,13 @@ const userStore = createSlice({
     setCurrentChatId(state, { payload }: { payload: number }) {
       state.currentChatId = payload;
     },
+    // 退出登录：清空用户信息
+    logout(state) {
+      state.token = "";
+      state.currentChatId = 0;
+    },
   },
 });
 
-export const { setToken, setCurrentChatId } = userStore.actions;
+export const { setToken, setCurrentChatId, logout } = userStore.actions;
 export default userStore.reducer;

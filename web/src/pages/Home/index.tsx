@@ -31,7 +31,7 @@ const Home = () => {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const [messageApi, contextHolder] = message.useMessage();
-  const { model } = useAppSelector(state => state.chat);
+  const { model, messages } = useAppSelector(state => state.chat);
   const { token, currentChatId } = useAppSelector(state => state.user);
   const [eventSource, setEventSource] = useState<TEventSource>();
 
@@ -147,6 +147,23 @@ const Home = () => {
     };
   };
 
+  /**
+   * 重新生成最后一条回答
+   * @description 移除最后一条回答后，基于当前对话重新发起流式请求
+   */
+  const handleRegenerate = () => {
+    if (!currentChatId || !messages.length) return;
+    const lastMessage = messages[messages.length - 1];
+    if (lastMessage.role !== "assistant") return;
+    // 移除最后一条回答
+    dispatch(updateMessages({ type: "remove", data: messages.length - 1 }));
+    // 关闭上一次的流式连接
+    eventSource?.close();
+    MyInputRef.current?.setSendBtnState("loading");
+    // 基于当前对话重新生成
+    createChatStream({ chatId: currentChatId, model });
+  };
+
   useEffect(() => {
     return () => {
       if (eventSource) eventSource.close();
@@ -158,7 +175,7 @@ const Home = () => {
       {contextHolder}
       <div className="h-full flex flex-col p-24">
         <div className="flex-1 overflow-hidden">
-          <Content />
+          <Content onSend={sendMessage} onRegenerate={handleRegenerate} />
         </div>
         <MyInput ref={MyInputRef} sendMessage={sendMessage} eventSource={eventSource} />
       </div>

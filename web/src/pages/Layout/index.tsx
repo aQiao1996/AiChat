@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { Outlet } from "react-router-dom";
 import { Layout, theme } from "antd";
 import Navbar from "./components/Navbar";
@@ -10,13 +10,19 @@ const { Header, Sider, Content } = Layout;
 const LayoutPage = () => {
   const { token } = theme.useToken();
   const { colorBgContainer, borderRadiusLG } = token;
+  const [collapsed, setCollapsed] = useState(false);
 
   return (
     <AuthComponent>
       <Layout className="h-screen">
-        <Sider width="20%" style={{ background: colorBgContainer, marginRight: "24px" }}>
+        <Sider
+          width="20%"
+          collapsedWidth={80}
+          collapsed={collapsed}
+          style={{ background: colorBgContainer, marginRight: "24px" }}
+        >
           {/*  */}
-          <Navbar />
+          <Navbar collapsed={collapsed} onToggle={() => setCollapsed(prev => !prev)} />
         </Sider>
         <Layout>
           <Header style={{ background: colorBgContainer }} className="!px-24">

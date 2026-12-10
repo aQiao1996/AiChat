@@ -109,9 +109,16 @@ const chatStore = createSlice({
   initialState,
   // * 修改数据的同步方法
   reducers: {
-    updateMessages(state, { payload }: { payload: { type: "add" | "update"; data: IMessage | IMessage[] } }) {
+    updateMessages(
+      state,
+      { payload }: { payload: { type: "add" | "update" | "remove"; data: IMessage | IMessage[] | number } }
+    ) {
       if (payload.type === "add") {
         state.messages.push(payload.data as IMessage);
+        return;
+      }
+      if (payload.type === "remove") {
+        state.messages.splice(payload.data as number, 1);
         return;
       }
       if (payload.type === "update") {
@@ -122,7 +129,7 @@ const chatStore = createSlice({
               "Hi~ 我是`胖虎` 您身边的智能助手，可以为你答疑解惑、精读文档、尽情创作 让胖虎助您轻松工作，多点生活。",
           },
         ];
-        state.messages = state.messages.concat(payload.data);
+        state.messages = state.messages.concat(payload.data as IMessage | IMessage[]);
       }
     },
     updateModel(state, { payload }: { payload: IModel }) {
