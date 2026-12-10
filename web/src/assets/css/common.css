@@ -10,3 +10,12 @@
 } */
 
 @import "./markdown.scss";
+
+/* reCAPTCHA v3 徽章：默认隐藏，仅在登录页(body.recaptcha-page)显示 */
+.grecaptcha-badge {
+  display: none !important;
+}
+body.recaptcha-page .grecaptcha-badge {
+  display: block !important;
+  right: 20px !important;
+}

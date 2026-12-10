@@ -1,7 +1,7 @@
 import { LockOutlined, UserOutlined } from "@ant-design/icons";
 import { LoginFormPage, ProConfigProvider, ProFormText } from "@ant-design/pro-components";
 import { message, Tabs, theme, type TabsProps } from "antd";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import AvatarImage from "@/assets/images/avatar.png";
 import { useAppDispatch } from "@/store";
 import { login, setToken } from "@/store/modules/user";
@@ -20,6 +20,12 @@ const Page = () => {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const { executeRecaptcha } = useGoogleReCaptcha();
+
+  // 仅在登录页显示 reCAPTCHA 徽章
+  useEffect(() => {
+    document.body.classList.add("recaptcha-page");
+    return () => document.body.classList.remove("recaptcha-page");
+  }, []);
 
   /**
    * 处理 reCAPTCHA 验证
@@ -114,7 +120,16 @@ export default () => {
   return (
     <ProConfigProvider dark>
       {/* 谷歌人机验证 v3 */}
-      <GoogleReCaptchaProvider reCaptchaKey={import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_SITE_KEY}>
+      <GoogleReCaptchaProvider
+        reCaptchaKey={import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_SITE_KEY}
+        scriptProps={{
+          async: true, // 异步加载
+          defer: true, // 延迟加载
+          appendTo: "head", // 加载到 head 标签中
+        }}
+        useRecaptchaNet={true} // 国内谷歌验证 不开的话会去访问谷歌的 verify
+        language="zh-CN" // 语言
+      >
         <Page />
       </GoogleReCaptchaProvider>
     </ProConfigProvider>
