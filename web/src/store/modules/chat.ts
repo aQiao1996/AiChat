@@ -9,12 +9,24 @@ import {
   type TUpdateChatTitleParams,
 } from "@/api/chat";
 import type { IMessage, IModel } from "@/types/chat";
+import type { ApiError } from "@/api/config";
+
+/**
+ * 提取请求失败时的响应体，作为 thunk 的 rejected payload
+ * @description 请求层抛出的错误带 response 字段（见 api/config.ts 的 checkStatus），无 response 时为空对象
+ */
+const getRejectValue = (error: unknown) => ({ ...(error as ApiError)?.response });
 
 // 流式中间态：某会话正在生成的思考与回答内容
 export interface IStreamContent {
   reasoning: string;
   answer: string;
-  reasoningTime?: number;
+  /** 思考总耗时（秒），首个回答片段到达时写入 */
+  reasoningTime?: number | string;
+  /** 思考开始的时间戳（performance.now()），用于切回时延续思考计时 */
+  reasoningStartAt?: number;
+  /** 本条流的唯一标识，切换会话时恢复到 currentStreamId，让思考面板按流重新挂载 */
+  streamId?: string;
 }
 // import type { RootState } from "..";
 
@@ -28,12 +40,16 @@ interface IChatStore {
   currentReasoning: string;
   isLoading: boolean;
   reasoningTime?: number | string;
+  /** 当前显示会话的思考开始时间戳（performance.now()），思考中用于延续计时 */
+  reasoningStartAt?: number;
   title: string;
   deepThink: boolean;
   // 每次流式回答的唯一标识，用于重置思考面板的计时与展开状态
   currentStreamId: string;
   // 正在流式回答的会话 id 集合，支持多会话同时后台回答；侧边栏据此显示 loading
   streamingChatIds: number[];
+  // 正在拉取历史消息的会话 id 集合（仅首次打开、无缓存的会话），内容区据此显示骨架屏
+  historyLoadingChatIds: number[];
   // 按会话缓存的流式中间态（思考/回答进行中的内容），切走不丢、切回恢复显示
   streamContent: Record<number, IStreamContent>;
 }
@@ -62,19 +78,19 @@ const initialState: IChatStore = {
   currentReasoning: "", // 当前思考
   isLoading: false,
   reasoningTime: undefined, // 思考用时
+  reasoningStartAt: undefined, // 思考开始时间戳
   title: "新对话", // 标题
-  deepThink: true, // 深度思考开关，默认开启
+  deepThink: false, // 深度思考开关，默认关闭（方便测试）
   currentStreamId: "", // 当前流式回答标识
   streamingChatIds: [], // 正在流式回答的会话 id 集合
+  historyLoadingChatIds: [], // 正在拉取历史消息的会话 id 集合
   streamContent: {}, // 按会话缓存的流式中间态
 };
 
 // 创建聊天会话
 export const createChat = createAsyncThunk(
   "chat/createChat",
-  async (params: IChatParams, { rejectWithValue, getState }) => {
-    // const { user } = getState() as RootState;
-    // const token = user.token;
+  async (params: IChatParams, { rejectWithValue }) => {
     const body = {
       messages: { role: "user", content: params.content },
       chatId: params.chatId,
@@ -83,7 +99,7 @@ export const createChat = createAsyncThunk(
       const result = await createChatApi(body);
       return result;
     } catch (error) {
-      return rejectWithValue({ ...(error as any)?.response });
+      return rejectWithValue(getRejectValue(error));
     }
   }
 );
@@ -94,7 +110,7 @@ export const getUserChatMenu = createAsyncThunk("chat/userChatMenu", async (_, {
     const result = await getUserChatMenuApi();
     return result;
   } catch (error) {
-    return rejectWithValue({ ...(error as any)?.response });
+    return rejectWithValue(getRejectValue(error));
   }
 });
 
@@ -104,7 +120,7 @@ export const getMessagesHistory = createAsyncThunk("chat/userChatInfos", async (
     const result = await getMessagesHistoryApi(id);
     return result;
   } catch (error) {
-    return rejectWithValue({ ...(error as any)?.response });
+    return rejectWithValue(getRejectValue(error));
   }
 });
 
@@ -114,7 +130,7 @@ export const deleteChat = createAsyncThunk("chat/deleteChat", async (id: number,
     const result = await deleteChatApi(id);
     return result;
   } catch (error) {
-    return rejectWithValue({ ...(error as any)?.response });
+    return rejectWithValue(getRejectValue(error));
   }
 });
 
@@ -126,7 +142,7 @@ export const updateChatTitle = createAsyncThunk(
       const result = await updateChatTitleApi(body);
       return result;
     } catch (error) {
-      return rejectWithValue({ ...(error as any)?.response });
+      return rejectWithValue(getRejectValue(error));
     }
   }
 );
@@ -166,7 +182,8 @@ const chatStore = createSlice({
         const list = [WELCOME_MESSAGE, ...source.map(message => ({ ...message, id: `msg-${++messageIdSeq}` }))];
         state.chatMessages[key] = list;
       } else {
-        const cache = state.chatMessages[key] || (state.chatMessages[key] = []);
+        // 新建缓存时带上欢迎语，与 update（服务端历史）结构保持一致，避免消息列表结构前后跳变
+        const cache = state.chatMessages[key] || (state.chatMessages[key] = [WELCOME_MESSAGE]);
         if (payload.type === "add") {
           cache.push(withId(payload.data as IMessage));
         } else if (payload.type === "remove") {
@@ -181,20 +198,34 @@ const chatStore = createSlice({
       }
     },
     /**
+     * 清空指定会话的消息缓存（新对话的乐观气泡迁移到正式 id 后，清掉临时 key "0"）
+     * @param payload.syncMessages - 是否同步当前展示的 messages
+     */
+    clearChatMessages(state, { payload }: { payload: { chatId: number; syncMessages?: boolean } }) {
+      delete state.chatMessages[String(payload.chatId)];
+      if (payload.syncMessages) state.messages = [WELCOME_MESSAGE];
+    },
+    /**
      * 切换当前展示的会话（从缓存恢复该会话的消息；若该会话正在流式，则恢复流式中间态）
      */
     setActiveMessages(state, { payload }: { payload: { chatId: number } }) {
       const key = String(payload.chatId);
-      state.messages = [...(state.chatMessages[key] || [WELCOME_MESSAGE])];
+      // chatId 为 0（新对话）固定显示欢迎语，不复用任何缓存
+      state.messages = payload.chatId === 0 ? [WELCOME_MESSAGE] : [...(state.chatMessages[key] || [WELCOME_MESSAGE])];
       // 恢复该会话的流式中间态（思考/回答进行中的内容），切回时不丢思考区和回答
       const stream = state.streamContent[payload.chatId];
       if (stream) {
         state.currentReasoning = stream.reasoning;
         state.currentAnswer = stream.answer;
-        if (stream.reasoningTime !== undefined) state.reasoningTime = stream.reasoningTime;
+        state.reasoningTime = stream.reasoningTime ?? 0;
+        state.reasoningStartAt = stream.reasoningStartAt;
+        state.currentStreamId = stream.streamId ?? "";
       } else {
         state.currentReasoning = "";
         state.currentAnswer = "";
+        state.reasoningTime = 0;
+        state.reasoningStartAt = undefined;
+        state.currentStreamId = "";
       }
       // isLoading 以 streamingChatIds 为准（流刚建立、首个 token 未到前 streamContent 可能还是空的，
       // 但会话已在流式中，需保持 loading 态，保证思考区转圈与发送按钮拦截正确）
@@ -205,13 +236,22 @@ const chatStore = createSlice({
      */
     updateStreamContent(
       state,
-      { payload }: { payload: { chatId: number; reasoning?: string; answer?: string; reasoningTime?: number } }
+      { payload }: { payload: {
+        chatId: number;
+        reasoning?: string;
+        answer?: string;
+        reasoningTime?: number | string;
+        reasoningStartAt?: number;
+        streamId?: string;
+      } }
     ) {
       const prev = state.streamContent[payload.chatId] || { reasoning: "", answer: "" };
       state.streamContent[payload.chatId] = {
         reasoning: payload.reasoning ?? prev.reasoning,
         answer: payload.answer ?? prev.answer,
         reasoningTime: payload.reasoningTime ?? prev.reasoningTime,
+        reasoningStartAt: payload.reasoningStartAt ?? prev.reasoningStartAt,
+        streamId: payload.streamId ?? prev.streamId,
       };
     },
     /**
@@ -237,10 +277,20 @@ const chatStore = createSlice({
     removeStreamingChatId(state, { payload }: { payload: number }) {
       state.streamingChatIds = state.streamingChatIds.filter(id => id !== payload);
     },
+    /** 标记某会话的历史消息开始 / 结束拉取 */
+    addHistoryLoadingChatId(state, { payload }: { payload: number }) {
+      if (!state.historyLoadingChatIds.includes(payload)) {
+        state.historyLoadingChatIds.push(payload);
+      }
+    },
+    removeHistoryLoadingChatId(state, { payload }: { payload: number }) {
+      state.historyLoadingChatIds = state.historyLoadingChatIds.filter(id => id !== payload);
+    },
     updateCurrentMessage(state, { payload }: { payload: { content: string; type: "reasoning" | "answer" } | null }) {
       if (!payload) {
         state.currentAnswer = "";
         state.currentReasoning = "";
+        state.reasoningStartAt = undefined;
         return;
       }
       switch (payload.type) {
@@ -260,6 +310,9 @@ const chatStore = createSlice({
     setReasoningTime(state, { payload }: { payload: number | string }) {
       state.reasoningTime = payload;
     },
+    setReasoningStartAt(state, { payload }: { payload: number | undefined }) {
+      state.reasoningStartAt = payload;
+    },
     setTitle(state, { payload }: { payload: string }) {
       state.title = payload;
     },
@@ -271,8 +324,10 @@ const chatStore = createSlice({
       state.currentReasoning = "";
       state.isLoading = false;
       state.reasoningTime = undefined;
+      state.reasoningStartAt = undefined;
       state.currentStreamId = "";
       state.streamingChatIds = [];
+      state.historyLoadingChatIds = [];
       state.streamContent = {};
     },
   },
@@ -280,16 +335,20 @@ const chatStore = createSlice({
 // * 解构并导出 actions 对象的函数
 export const {
   updateMessages,
+  clearChatMessages,
   setActiveMessages,
   updateModel,
   updateCurrentMessage,
   setLoading,
   setReasoningTime,
+  setReasoningStartAt,
   setTitle,
   setDeepThink,
   setCurrentStreamId,
   addStreamingChatId,
   removeStreamingChatId,
+  addHistoryLoadingChatId,
+  removeHistoryLoadingChatId,
   updateStreamContent,
   clearStreamContent,
   resetChat,

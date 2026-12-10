@@ -106,22 +106,24 @@ const DeepThinkToggle = () => {
 
 const MyInput = ({ sendMessage, stopAnswer, ref }: IMyInputProps) => {
   const [value, setValue] = useState(""); // 输入框的值
-  const [sendBtnState, setSendBtnState] = useState<TState>("default"); // 发送按钮状态
   const dispatch = useAppDispatch();
+  const { isLoading, currentReasoning, currentAnswer } = useAppSelector(state => state.chat);
+  // 发送按钮状态直接由 store 派生（不再用组件内部 state 同步），保证切换会话后按钮与
+  // 「当前会话是否在回答」始终一致：等待首包显示转圈，已有输出显示停止按钮。
+  const sendBtnState: TState = isLoading ? (currentReasoning || currentAnswer ? "answering" : "loading") : "default";
   const [messageApi, contextHolder] = message.useMessage();
   const isComposing = useRef(false); // 是否正在输入
 
   // 暴露方法
-  useImperativeHandle(ref, () => ({ setSendBtnState, setInputValue: setValue }));
+  useImperativeHandle(ref, () => ({ setInputValue: setValue }));
 
   /**
    * 触发发送
-   * @description 清空输入并进入 loading，剩余失败回滚逻辑由父组件的 sendMessage 负责
+   * @description 清空输入，剩余状态切换与失败回滚逻辑由父组件的 sendMessage 负责
    */
   const handleSend = () => {
     const content = value.trim();
     if (!content || ["loading", "answering"].includes(sendBtnState)) return;
-    setSendBtnState("loading");
     setValue("");
     sendMessage(content);
   };
@@ -158,7 +160,6 @@ const MyInput = ({ sendMessage, stopAnswer, ref }: IMyInputProps) => {
 
   // 停止回答
   const handleStopAnswer = () => {
-    setSendBtnState("default");
     dispatch(setLoading(false));
     // 关闭当前会话的流式连接
     stopAnswer();

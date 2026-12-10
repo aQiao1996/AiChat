@@ -44,7 +44,8 @@ export const getUserChatMenuApi = () => {
  * @returns 一个 Promise 对象，解析为包含聊天会话ID、标题、创建日期和消息列表的响应数据
  */
 export const getMessagesHistoryApi = (id: number) => {
-  return request.requestWithLoading<IMessagesHistoryResponse>("GET", `/chat/messagesHistory?chatId=${id}`);
+  // 不用 requestWithLoading：切换会话改由内容区骨架屏提示加载，全屏 loading 蒙层会挡住侧边栏
+  return request.get<IMessagesHistoryResponse>(`/chat/messagesHistory?chatId=${id}`);
 };
 
 /**

@@ -3,14 +3,17 @@ import { message } from "antd";
 import Content from "./components/Content";
 import MyInput from "./components/MyInput";
 import { useAppDispatch, useAppSelector } from "@/store";
+import store from "@/store";
 import { EventSourcePolyfill } from "event-source-polyfill";
 import {
   createChat,
   updateMessages,
+  clearChatMessages,
   setActiveMessages,
   updateCurrentMessage,
   setLoading,
   setReasoningTime,
+  setReasoningStartAt,
   setTitle,
   setCurrentStreamId,
   addStreamingChatId,
@@ -28,7 +31,6 @@ interface IStreamParams {
   deepThink: boolean;
 }
 export interface IMyInputChildMethods {
-  setSendBtnState: React.Dispatch<React.SetStateAction<TState>>;
   /** 发送失败时把内容回填到输入框，避免用户白打一遍 */
   setInputValue: (value: string) => void;
 }
@@ -42,11 +44,9 @@ const Home = () => {
   const { token, currentChatId } = useAppSelector(state => state.user);
   // 按会话 id 维护的流式连接表，支持多个会话同时后台回答、互不干扰
   const streamMapRef = useRef<Map<number, EventSourcePolyfill>>(new Map());
-  // 实时跟踪当前会话 id，供流式回调判断归属（闭包里的 currentChatId 会是旧值）
-  const currentChatIdRef = useRef(currentChatId);
-  useEffect(() => {
-    currentChatIdRef.current = currentChatId;
-  }, [currentChatId]);
+  // 实时读取当前会话 id（直接从 store 读取，避免 useRef+useEffect 同步的时序漏洞：
+  // 切换会话后立即发消息时，ref 可能还没更新，导致流被误判为后台模式不刷新 UI）
+  const getCurrentChatId = () => store.getState().user.currentChatId;
 
   /**
    * 关闭指定会话的流式连接
@@ -73,6 +73,12 @@ const Home = () => {
   const sendMessage = async (text: string) => {
     const content = text.trim();
     if (!content || isLoading) return;
+    // 当前会话的历史消息还在首次加载：此时发送，稍后到达的历史数据会覆盖本地乐观气泡，先拦住并把内容回填输入框
+    if (currentChatId && store.getState().chat.historyLoadingChatIds.includes(currentChatId)) {
+      MyInputRef.current?.setInputValue(content);
+      messageApi.error("历史消息加载中，请稍候");
+      return;
+    }
     // 关掉当前会话仍在输出的旧流（不影响其他会话的后台流），避免两条流交错
     closeStream();
     const tempId = `local-${Date.now()}`;
@@ -83,7 +89,6 @@ const Home = () => {
     dispatch(setReasoningTime(0));
     dispatch(updateMessages({ chatId: optimisticChatId, type: "add", data: { id: tempId, role: "user", content } }));
     dispatch(setLoading(true));
-    MyInputRef.current?.setSendBtnState("loading");
 
     try {
       const { data } = await dispatch(createChat({ content, chatId: currentChatId })).unwrap();
@@ -91,6 +96,8 @@ const Home = () => {
       // 新对话：把乐观气泡从临时 key "0" 迁移到正式 id，并切换当前会话
       if (optimisticChatId === 0) {
         dispatch(updateMessages({ chatId: data.id, type: "update", data: [{ id: tempId, role: "user", content }] }));
+        // 清掉新对话的临时缓存（key "0"），避免下次点「新对话」时带出旧气泡
+        dispatch(clearChatMessages({ chatId: 0 }));
       }
       dispatch(setCurrentChatId(data.id));
       if (!currentChatId) dispatch(setTitle(data.title));
@@ -108,11 +115,11 @@ const Home = () => {
           chatId: optimisticChatId,
           type: "remove",
           data: tempId,
-          syncMessages: currentChatIdRef.current === optimisticChatId,
+          syncMessages: getCurrentChatId() === optimisticChatId,
         })
       );
-      dispatch(setLoading(false));
-      MyInputRef.current?.setSendBtnState("default");
+      // 按当前会话重新同步显示状态（isLoading 取决于该会话是否仍在流式，避免误清其它会话的 loading）
+      dispatch(setActiveMessages({ chatId: getCurrentChatId() }));
       MyInputRef.current?.setInputValue(content);
       messageApi.error("发送失败，请稍后重试");
     }
@@ -137,8 +144,10 @@ const Home = () => {
     const streamChatId = params.chatId;
     // 标记当前正在流式回答的会话，供切换会话时判断是否需要覆盖本地状态
     dispatch(addStreamingChatId(streamChatId));
-    // 每次流式回答换一个新的标识，让思考面板重新计时并展开
-    dispatch(setCurrentStreamId(`${params.chatId}-${Date.now()}`));
+    // 每次流式回答换一个新的标识，让思考面板重新计时并展开；同时记入按会话缓存，切回时恢复
+    const streamId = `${params.chatId}-${Date.now()}`;
+    dispatch(updateStreamContent({ chatId: streamChatId, streamId }));
+    dispatch(setCurrentStreamId(streamId));
     // 默认使用 deepseek-v4.1-flash-1017，用户可在输入框内切换其他百炼模型
     // 未注入 VITE_APP_BASE_URL 时兜底为 /api（否则会得到 "undefined/chat/chatStream"）
     const apiBase = (import.meta.env.VITE_APP_BASE_URL || "/api").replace(/\/$/, "");
@@ -165,7 +174,7 @@ const Home = () => {
     // onopen
     eventSource.onopen = function (this: EventSource) {
       // 仅当本条流归属当前会话时才重置思考计时，避免后台流污染当前会话的显示
-      if (currentChatIdRef.current === streamChatId) {
+      if (getCurrentChatId() === streamChatId) {
         dispatch(setReasoningTime(0));
       }
       console.log("🚀 ~ createChatStream ~ 流式数据开始----->");
@@ -175,15 +184,15 @@ const Home = () => {
       const { type, content, role } = JSON.parse(event.data || "{}");
       // 用户已切换到其它会话：本条流转为后台模式，只累积内容不再刷新当前 UI，
       // 但持续把内容写入 streamContent（按会话缓存），切回时恢复显示，避免回答串台/丢失。
-      const isBackground = currentChatIdRef.current !== streamChatId;
-      if (!isBackground) {
-        MyInputRef.current?.setSendBtnState("answering");
-      }
+      const isBackground = getCurrentChatId() !== streamChatId;
 
       // 思考
       if (type === "reasoning") {
         if (!reasoningStartTime) {
           reasoningStartTime = performance.now(); // 记录思考开始时间
+          // 记录思考开始时间戳到按会话缓存，切走再切回时思考计时可延续（不归零）
+          dispatch(updateStreamContent({ chatId: streamChatId, reasoningStartAt: reasoningStartTime }));
+          if (!isBackground) dispatch(setReasoningStartAt(reasoningStartTime));
         }
         reasoningResult += content;
         dispatch(updateStreamContent({ chatId: streamChatId, reasoning: reasoningResult }));
@@ -200,7 +209,7 @@ const Home = () => {
           updateStreamContent({
             chatId: streamChatId,
             answer: answerResult,
-            reasoningTime: reasoningTimeMs ? reasoningTimeMs / 1000 : undefined,
+            reasoningTime: reasoningTimeMs ? (reasoningTimeMs / 1000).toFixed(2) : undefined,
           })
         );
         if (!isBackground) {
@@ -226,10 +235,8 @@ const Home = () => {
           updateMessages({ chatId: streamChatId, type: "add", data: messageItem, syncMessages: !isBackground })
         );
         if (isBackground) return;
-        // 前台流：重置当前会话的 UI 状态
-        dispatch(setLoading(false));
-        dispatch(updateCurrentMessage(null));
-        MyInputRef.current?.setSendBtnState("default");
+        // 前台流：按当前会话重新同步显示状态（思考/回答清空、isLoading 变为 false，消息列表已含最终回答）
+        dispatch(setActiveMessages({ chatId: streamChatId }));
         console.log("🚀 ~ createChatStream ~ 流式数据结束----->");
       }
     };
@@ -240,10 +247,10 @@ const Home = () => {
       streamMapRef.current.delete(streamChatId);
       dispatch(removeStreamingChatId(streamChatId));
       dispatch(clearStreamContent(streamChatId));
-      const isBackground = currentChatIdRef.current !== streamChatId;
+      const isBackground = getCurrentChatId() !== streamChatId;
       if (!isBackground) {
-        dispatch(setLoading(false));
-        MyInputRef.current?.setSendBtnState("default");
+        // 出错中断：清掉进行中的思考/回答，恢复为非 loading（已输出的片段不落库，不保留在界面上）
+        dispatch(setActiveMessages({ chatId: streamChatId }));
         messageApi.error("网络异常，请稍后再试");
       }
     };
@@ -262,7 +269,6 @@ const Home = () => {
     dispatch(updateCurrentMessage(null));
     dispatch(setReasoningTime(0));
     dispatch(setLoading(true));
-    MyInputRef.current?.setSendBtnState("loading");
     try {
       await deleteLastAssistantApi(currentChatId);
       // 移除本地最后一条回答
@@ -272,7 +278,6 @@ const Home = () => {
     } catch (error) {
       console.log("🚀 ~ handleRegenerate ~ error:", error);
       dispatch(setLoading(false));
-      MyInputRef.current?.setSendBtnState("default");
       messageApi.error("重新生成失败，请稍后再试");
     }
   };
@@ -284,14 +289,6 @@ const Home = () => {
       streamMapRef.current.clear();
     };
   }, []);
-
-  // 切换会话时：不打断后台仍在进行的流式回答（让它跑完并落库）。
-  // 流式内容（思考/回答）的恢复由 Navbar 的 setActiveMessages 负责（从 streamContent 缓存恢复），
-  // 这里只重置输入按钮状态，避免按钮停留在上一个会话的 loading/answering 状态。
-  useEffect(() => {
-    MyInputRef.current?.setSendBtnState("default");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentChatId]);
 
   return (
     <>

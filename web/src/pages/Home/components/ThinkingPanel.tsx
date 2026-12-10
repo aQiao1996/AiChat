@@ -9,6 +9,8 @@ interface IThinkingPanelProps {
   streaming: boolean;
   /** 思考总耗时（秒），流式结束由父组件给出 */
   reasoningTime?: number | string;
+  /** 思考开始的时间戳（performance.now()）；传入后计时从此刻起算，组件重新挂载（如切换会话再切回）也不会归零 */
+  startAt?: number;
   /** 初始是否展开，历史消息默认折叠 */
   defaultOpen?: boolean;
 }
@@ -20,18 +22,21 @@ interface IThinkingPanelProps {
  * - 思考结束：自动折叠为一行「已深度思考（用时 x 秒）」，点击可再次展开/收起
  * - 折叠/展开使用 grid-template-rows 过渡，避免 max-height 猜高度
  */
-const ThinkingPanel = ({ content, streaming, reasoningTime, defaultOpen = false }: IThinkingPanelProps) => {
+const ThinkingPanel = ({ content, streaming, reasoningTime, startAt, defaultOpen = false }: IThinkingPanelProps) => {
   const [open, setOpen] = useState(streaming || defaultOpen);
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(() => (startAt ? (performance.now() - startAt) / 1000 : 0));
   const bodyRef = useRef<HTMLDivElement>(null);
 
   // 思考中实时计时；思考结束后停止，显示最终耗时
   useEffect(() => {
     if (!streaming) return;
-    const start = performance.now();
-    const timer = setInterval(() => setElapsed(Math.round((performance.now() - start) / 100) / 10), 100);
+    // 有开始时间戳则从那一刻起算（切换会话再切回时计时延续，不重置）
+    const start = startAt ?? performance.now();
+    const tick = () => setElapsed(Math.round((performance.now() - start) / 100) / 10);
+    tick();
+    const timer = setInterval(tick, 100);
     return () => clearInterval(timer);
-  }, [streaming]);
+  }, [streaming, startAt]);
 
   // 思考结束自动折叠（带过渡），重新开始思考则展开
   useEffect(() => {

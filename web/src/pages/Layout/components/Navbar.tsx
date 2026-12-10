@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Divider, Dropdown, Input, message, Modal, Tooltip, type MenuProps } from "antd";
 import { MessageOutlined, MoreOutlined, SearchOutlined, LoadingOutlined } from "@ant-design/icons";
 import { useAppSelector, useAppDispatch } from "@/store";
+import store from "@/store";
 import {
   updateMessages,
   setActiveMessages,
@@ -10,6 +11,8 @@ import {
   getMessagesHistory,
   deleteChat,
   updateChatTitle,
+  addHistoryLoadingChatId,
+  removeHistoryLoadingChatId,
 } from "@/store/modules/chat";
 import { setCurrentChatId } from "@/store/modules/user";
 import type { ICreateChatResponse } from "@/api/chat";
@@ -30,8 +33,8 @@ const Navbar = ({ collapsed }: INavbarProps) => {
   const [inputValue, setInputValue] = useState("");
   const [searchValue, setSearchValue] = useState(""); // 搜索历史对话
   const currentChatData = useRef<ICreateChatResponse>(null);
-  // 拉取历史消息的请求序号：只让最后一次发起的请求结果生效，避免快速切换时异步响应乱序覆盖
-  const historyReqSeq = useRef(0);
+  // 进行中的历史请求集合：点击会话与 currentChatId 变化都会触发拉取，同一会话只发一次请求
+  const historyReqInFlight = useRef<Set<number>>(new Set());
 
   const items: MenuProps["items"] = [
     { key: "rename", label: <span>重命名</span> },
@@ -45,7 +48,8 @@ const Navbar = ({ collapsed }: INavbarProps) => {
    * 获取用户聊天数据
    * 1. 调用dispatch获取用户聊天信息
    * 2. 将获取的数据设置到chatsHistory状态
-   * 3. 根据当前聊天ID获取对应消息
+   * 3. 若当前会话的历史消息尚无本地缓存（首次挂载恢复上次停留的会话），拉取其消息；
+   *    点击切换会话已由 handleItemClick 拉取，这里会直接复用，不再重复请求
    */
   const getUserChatData = async () => {
     const { data } = await dispatch(getUserChatMenu()).unwrap();
@@ -114,20 +118,42 @@ const Navbar = ({ collapsed }: INavbarProps) => {
 
   /**
    * 获取指定聊天ID的历史消息
+   * @description 仅在会话「无本地缓存且无进行中请求」时才真正请求；结果只写入该会话的缓存，
+   * 用户仍停留在该会话时才同步到界面，因此快速切换时旧请求晚返回也不会覆盖当前会话
    * @param id 聊天ID，为0时不执行操作
    * @returns Promise<void> 异步获取并更新消息到store
    */
   const getCurrentChatMessages = async (id: number) => {
     if (id === 0) return;
+    // 直接读 store 最新值（组件里的 streamingChatIds 是闭包快照，异步回调中可能已过期）
+    const { streamingChatIds, chatMessages } = store.getState().chat;
     // 目标会话正在流式回答中：本地缓存（乐观气泡 + 已落库历史 + 可能已 complete 的回答）是最新的，
     // 服务端历史可能缺最新回答（complete 早于后端 save），跳过覆盖，等 complete 写入缓存后自然补全。
     if (streamingChatIds.includes(id)) return;
-    // 递增序号，只让最后一次发起的结果生效，防止快速切换会话时旧请求后返回覆盖新会话
-    const seq = ++historyReqSeq.current;
-    const { data } = await dispatch(getMessagesHistory(id)).unwrap();
-    if (seq !== historyReqSeq.current) return; // 已被更新的请求取代，丢弃过期响应
-    if (!data) return;
-    dispatch(updateMessages({ chatId: id, type: "update", data: data.messages }));
+    // 已有缓存或请求进行中：直接复用，不重复请求
+    if (chatMessages[String(id)] || historyReqInFlight.current.has(id)) return;
+    historyReqInFlight.current.add(id);
+    dispatch(addHistoryLoadingChatId(id));
+    try {
+      const { data } = await dispatch(getMessagesHistory(id)).unwrap();
+      // 请求期间该会话已开始流式回答：同上，跳过覆盖
+      if (store.getState().chat.streamingChatIds.includes(id)) return;
+      if (!data) return;
+      dispatch(
+        updateMessages({
+          chatId: id,
+          type: "update",
+          data: data.messages,
+          syncMessages: store.getState().user.currentChatId === id,
+        })
+      );
+    } catch (error) {
+      // 请求层（api/config.ts 的 errorHandler）已弹出失败提示，这里只记录，避免重复提示
+      console.log("🚀 ~ getCurrentChatMessages ~ error:", error);
+    } finally {
+      historyReqInFlight.current.delete(id);
+      dispatch(removeHistoryLoadingChatId(id));
+    }
   };
 
   /**
@@ -175,7 +201,7 @@ const Navbar = ({ collapsed }: INavbarProps) => {
 
       <div className="p-24">
         {/* 品牌位：纯文字，与 Header 右上角的账号入口不重复 */}
-        <div className={`h-100 flex items-center ${collapsed ? "justify-center" : ""}`}>
+        <div className={`h-23 flex items-center ${collapsed ? "justify-center" : ""}`}>
           <span className="text-20 font-bold text-color-title">{collapsed ? "胖" : "胖虎"}</span>
         </div>
         <Divider />
