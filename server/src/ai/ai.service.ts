@@ -8,9 +8,12 @@ export const DEEPSEEK_PRIMARY_MODEL = "deepseek-v4.1-flash" as const;
 export const DEEPSEEK_FALLBACK_MODEL = "deepseek-v4.1-flash-1017" as const;
 export type DeepseekModel = typeof DEEPSEEK_PRIMARY_MODEL | typeof DEEPSEEK_FALLBACK_MODEL;
 // 自定义 AI 可选模型
-export type CustomAIModel = "gpt-5.4";
+export type CustomAIModel = "gpt-5.4" | "qwen3.5:9b";
 // 当前聊天模块支持的所有模型
 export type ChatModel = DeepseekModel | CustomAIModel;
+
+// 本地 Ollama 模型（通过 OpenAI compatible 接口访问）
+export const LOCAL_OLLAMA_MODEL = "qwen3.5:9b" as const;
 // 当前聊天模块支持的 AI 提供商
 export type AIProvider = "openai_compatible" | "deepseek";
 // OpenAI Compatible 推理强度
@@ -32,9 +35,16 @@ export class AIService {
 
   /**
    * 获取默认聊天配置
-   * @returns 默认 DeepSeek 模型的客户端配置
+   * 通过 AI_DEFAULT_MODEL 环境变量切换本地/云端模型：
+   * - 未配置或配置为 DeepSeek 模型时，走百炼 DeepSeek（保持生产部署行为不变）
+   * - 配置为 qwen3.5:9b 时，走本地 Ollama（OpenAI compatible 接口）
+   * @returns 默认模型的客户端配置
    */
   getDefaultChatConfig(): AIClientConfig {
+    const configured = this.configService.get<string>("AI_DEFAULT_MODEL");
+    if (configured === LOCAL_OLLAMA_MODEL) {
+      return this.createOpenAICompatibleConfig(LOCAL_OLLAMA_MODEL);
+    }
     return this.createDeepseekConfig(DEEPSEEK_PRIMARY_MODEL);
   }
 
@@ -74,17 +84,24 @@ export class AIService {
       return this.createDeepseekConfig(model);
     }
 
+    if (model === LOCAL_OLLAMA_MODEL) {
+      return this.createOpenAICompatibleConfig(LOCAL_OLLAMA_MODEL);
+    }
+
     return this.getDefaultChatConfig();
   }
 
   /**
    * 创建自定义 OpenAI Compatible 客户端配置
+   * @param modelOverride 显式指定的模型；未提供时读取 OPENAI_COMPATIBLE_MODEL
    * @returns 自定义 AI 客户端、模型和推理强度
    */
-  private createOpenAICompatibleConfig(): AIClientConfig {
+  private createOpenAICompatibleConfig(modelOverride?: CustomAIModel): AIClientConfig {
     const apiKey = this.getRequiredConfig("OPENAI_COMPATIBLE_API_KEY");
     const baseURL = this.getRequiredConfig("OPENAI_COMPATIBLE_BASE_URL");
-    const model = (this.configService.get<string>("OPENAI_COMPATIBLE_MODEL") || "gpt-5.4") as CustomAIModel;
+    const model = (modelOverride ||
+      this.configService.get<string>("OPENAI_COMPATIBLE_MODEL") ||
+      "gpt-5.4") as CustomAIModel;
     const reasoningEffort = this.getReasoningEffort();
 
     this.logger.log(`使用自定义 AI 模型: ${model} @ ${baseURL}, reasoning=${reasoningEffort}`);

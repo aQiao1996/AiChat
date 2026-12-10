@@ -80,8 +80,9 @@ export class ChatService {
         "gpt-5.4": 8192,
         "deepseek-v4.1-flash": 8192,
         "deepseek-v4.1-flash-1017": 8192,
+        "qwen3.5:9b": 8192,
       };
-      // 未显式指定模型时,默认走 deepseek-v4.1-flash
+      // 未显式指定模型时,由 AI_DEFAULT_MODEL 决定（默认 deepseek-v4.1-flash）
       const chatConfig = this.aiService.getChatConfig(model);
       const maxTokens = MAX_TOKENS_MAP[chatConfig.model];
 
