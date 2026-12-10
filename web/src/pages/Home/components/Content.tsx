@@ -23,8 +23,8 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
   const chatListRef = useRef<HTMLDivElement>(null);
   const { messages, currentAnswer, currentReasoning, isLoading, reasoningTime } = useAppSelector(state => state.chat);
   const [messageApi, contextHolder] = message.useMessage();
-  // 记录每条消息的反馈状态
-  const [feedback, setFeedback] = useState<Record<number, "like" | "dislike" | undefined>>({});
+  // 记录每条消息的反馈状态，以消息 id 为 key，避免下标错位导致状态串位
+  const [feedback, setFeedback] = useState<Record<string, "like" | "dislike" | undefined>>({});
 
   // 是否为新对话空状态（仅有默认欢迎语）
   const isEmpty = messages.length === 1 && messages[0].role === "assistant";
@@ -37,12 +37,12 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
 
   /**
    * 处理点赞/点踩反馈
-   * @param index - 消息索引
+   * @param id - 消息 id
    * @param type - 反馈类型
    * @description 再次点击同一类型则取消反馈
    */
-  const handleFeedback = (index: number, type: "like" | "dislike") => {
-    setFeedback(prev => ({ ...prev, [index]: prev[index] === type ? undefined : type }));
+  const handleFeedback = (id: string, type: "like" | "dislike") => {
+    setFeedback(prev => ({ ...prev, [id]: prev[id] === type ? undefined : type }));
     messageApi.success("感谢您的反馈");
   };
 
@@ -117,17 +117,17 @@ const Content = ({ onSend, onRegenerate }: IContentProps) => {
                       <Tooltip title="点赞">
                         <LikeOutlined
                           className={`cursor-pointer hover:!text-[#4096ff] ${
-                            feedback[index] === "like" ? "!text-[#4096ff]" : ""
+                            feedback[item.id ?? ""] === "like" ? "!text-[#4096ff]" : ""
                           }`}
-                          onClick={() => handleFeedback(index, "like")}
+                          onClick={() => handleFeedback(item.id ?? "", "like")}
                         />
                       </Tooltip>
                       <Tooltip title="点踩">
                         <DislikeOutlined
                           className={`cursor-pointer hover:!text-[#4096ff] ${
-                            feedback[index] === "dislike" ? "!text-[#4096ff]" : ""
+                            feedback[item.id ?? ""] === "dislike" ? "!text-[#4096ff]" : ""
                           }`}
-                          onClick={() => handleFeedback(index, "dislike")}
+                          onClick={() => handleFeedback(item.id ?? "", "dislike")}
                         />
                       </Tooltip>
                     </div>

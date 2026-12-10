@@ -26,9 +26,14 @@ interface IChatParams {
   chatId: number;
 }
 
+// 为消息分配前端唯一 id，用于关联点赞/点踩状态
+let messageIdSeq = 0;
+const withId = (message: IMessage): IMessage => ({ ...message, id: `msg-${++messageIdSeq}` });
+
 const initialState: IChatStore = {
   messages: [
     {
+      id: "msg-welcome",
       role: "assistant",
       content: "Hi~ 我是`胖虎` 您身边的智能助手，可以为你答疑解惑、精读文档、尽情创作 让胖虎助您轻松工作，多点生活。",
     },
@@ -114,7 +119,7 @@ const chatStore = createSlice({
       { payload }: { payload: { type: "add" | "update" | "remove"; data: IMessage | IMessage[] | number } }
     ) {
       if (payload.type === "add") {
-        state.messages.push(payload.data as IMessage);
+        state.messages.push(withId(payload.data as IMessage));
         return;
       }
       if (payload.type === "remove") {
@@ -129,7 +134,11 @@ const chatStore = createSlice({
               "Hi~ 我是`胖虎` 您身边的智能助手，可以为你答疑解惑、精读文档、尽情创作 让胖虎助您轻松工作，多点生活。",
           },
         ];
-        state.messages = state.messages.concat(payload.data as IMessage | IMessage[]);
+        const data = payload.data as IMessage | IMessage[];
+        state.messages = state.messages.concat(Array.isArray(data) ? data : [data]);
+        state.messages.forEach(message => {
+          message.id = `msg-${++messageIdSeq}`;
+        });
       }
     },
     updateModel(state, { payload }: { payload: IModel }) {

@@ -12,7 +12,6 @@ import {
   setReasoningTime,
   setTitle,
 } from "@/store/modules/chat";
-import { useNavigate } from "react-router-dom";
 import { setCurrentChatId } from "@/store/modules/user";
 import type { IMessage, IModel } from "@/types/chat";
 
@@ -29,7 +28,6 @@ export type TEventSource = EventSourcePolyfill | undefined;
 const Home = () => {
   const MyInputRef = useRef<IMyInputChildMethods>(null);
   const dispatch = useAppDispatch();
-  const navigate = useNavigate();
   const [messageApi, contextHolder] = message.useMessage();
   const { model, messages } = useAppSelector(state => state.chat);
   const { token, currentChatId } = useAppSelector(state => state.user);
@@ -157,8 +155,9 @@ const Home = () => {
     if (lastMessage.role !== "assistant") return;
     // 移除最后一条回答
     dispatch(updateMessages({ type: "remove", data: messages.length - 1 }));
-    // 关闭上一次的流式连接
+    // 关闭上一次的流式连接并重置状态
     eventSource?.close();
+    dispatch(setLoading(true));
     MyInputRef.current?.setSendBtnState("loading");
     // 基于当前对话重新生成
     createChatStream({ chatId: currentChatId, model });

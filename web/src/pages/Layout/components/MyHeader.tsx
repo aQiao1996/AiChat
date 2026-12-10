@@ -1,5 +1,5 @@
 import { LogoutOutlined } from "@ant-design/icons";
-import { Avatar, Dropdown, Space } from "antd";
+import { Avatar, Dropdown } from "antd";
 import { useNavigate } from "react-router-dom";
 import { Prism } from "./Prism";
 import { ModelSelect } from "./ModelSelect";
@@ -39,11 +39,9 @@ const MyHeader = () => {
         <Prism />
         <Dropdown menu={{ items, onClick: handleMenuClick }}>
           <a className="cursor-pointer" onClick={e => e.preventDefault()}>
-            <Space>
-              <Avatar size="small" src={AvatarImage}>
-                胖虎
-              </Avatar>
-            </Space>
+            <Avatar size="small" src={AvatarImage}>
+              胖虎
+            </Avatar>
           </a>
         </Dropdown>
       </div>
