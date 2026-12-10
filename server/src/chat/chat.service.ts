@@ -17,6 +17,8 @@ interface Delta {
   content?: string;
   role?: string;
   reasoning_content?: string;
+  // Ollama 等 OpenAI 兼容实现会把思考内容放在 reasoning 字段
+  reasoning?: string;
 }
 
 @Injectable()
@@ -45,7 +47,7 @@ export class ChatService {
    * - 解析并发送思考过程和回答内容
    * - 错误处理和资源清理
    */
-  async createChatStream(chatId: number, model?: ChatModel) {
+  async createChatStream(chatId: number, model?: ChatModel, deepThink?: boolean) {
     const subject = new Subject<{
       type: "reasoning" | "answer" | "complete";
       content?: string;
@@ -84,7 +86,7 @@ export class ChatService {
         "qwen3.5:9b": 8192,
       };
       // 未显式指定模型时,由 AI_DEFAULT_MODEL 决定（线上默认 deepseek-v4.1-flash-1017）
-      const chatConfig = this.aiService.getChatConfig(model);
+      const chatConfig = this.aiService.getChatConfig(model, deepThink);
       const maxTokens = MAX_TOKENS_MAP[chatConfig.model] ?? 8192;
 
       // 计算当前 Token 数量
@@ -117,16 +119,21 @@ export class ChatService {
       };
 
       if (chatConfig.reasoningEffort) {
-        requestBody.reasoning_effort = chatConfig.reasoningEffort;
+        // SDK 类型未声明 "none"（Ollama 关闭思考的取值），这里按字面传递
+        requestBody.reasoning_effort = chatConfig.reasoningEffort as OpenAI.Chat.Completions.ChatCompletionCreateParams["reasoning_effort"];
       }
 
-      const stream = await chatConfig.client.chat.completions.create(requestBody);
-
-      // AbortController 超时控制
+      // AbortController 超时控制（必须在发起请求前建好，才能真正取消上游）
+      // 注意：本地 thinking 模型首 token 可能要 1~3 分钟（思考链很长），30s 会误杀，这里放宽到 180s
       const abortController = new AbortController();
       const timeout = setTimeout(() => {
-        abortController.abort("Stream timeout after 30 seconds");
-      }, 30000);
+        abortController.abort("Stream timeout after 180 seconds");
+      }, 180000);
+
+      const stream = await chatConfig.client.chat.completions.create(requestBody, {
+        // 客户端断开/超时时取消上游请求，避免留下僵尸生成堵住（本地模型是串行排队）
+        signal: abortController.signal,
+      });
 
       let answerResult = ""; // 回答结果
       let reasoningResult = ""; // 推理结果
@@ -142,15 +149,17 @@ export class ChatService {
             }
 
             const delta = chunk.choices[0].delta as Delta;
+            // 兼容两种思考字段：DeepSeek 系为 reasoning_content，Ollama 为 reasoning
+            const reasoningDelta = delta.reasoning_content || delta.reasoning;
 
             // 思考过程
-            if (delta.reasoning_content) {
+            if (reasoningDelta) {
               subject.next({
                 type: "reasoning",
-                content: delta.reasoning_content,
+                content: reasoningDelta,
                 role: "assistant",
               });
-              reasoningResult += delta.reasoning_content;
+              reasoningResult += reasoningDelta;
             }
             // 回答
             if (delta.content) {
@@ -235,17 +244,23 @@ export class ChatService {
       },
     ];
     // 标题生成统一复用默认模型（线上为 deepseek-v4.1-flash-1017）
-    const chatConfig = this.aiService.getDefaultChatConfig();
+    const chatConfig = this.aiService.getDefaultChatConfig(false);
     const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model: chatConfig.model,
       messages: promptMessages,
+      // 限长：本地 thinking 模型不设上限会生成大量思考内容，拖到几分钟
+      max_tokens: 96,
     };
 
     if (chatConfig.reasoningEffort) {
-      requestBody.reasoning_effort = chatConfig.reasoningEffort;
+      // 标题只需要短输出，本地 thinking 模型直接用 none 跳过思考
+      requestBody.reasoning_effort = chatConfig.reasoningEffort as OpenAI.Chat.Completions.ChatCompletionCreateParams["reasoning_effort"];
     }
 
-    const completion = await chatConfig.client.chat.completions.create(requestBody);
+    const completion = await chatConfig.client.chat.completions.create(requestBody, {
+      // 兜底超时，避免请求无限挂起占用队列
+      signal: AbortSignal.timeout(60_000),
+    });
     const title = completion.choices[0].message.content;
     return title;
   }
@@ -279,7 +294,10 @@ export class ChatService {
     // 新消息
     if (chatId === 0) {
       // 新建聊天记录（自动绑定当前用户）
-      title = await this.getDialogueTitle(createChatDto.messages);
+      // ⚠️ 标题生成要调用大模型，本地小模型可能要几十秒甚至几分钟，
+      // 不能阻塞建会话，否则前端 10s 超时表现为"创建聊天失败"。
+      // 这里先用首条消息截断作为占位标题，保存后异步生成并回写。
+      title = this.buildFallbackTitle(createChatDto.messages);
       chatRes = new Chat();
       chatRes.user = userRes; // 绑定用户
       chatRes.title = title;
@@ -317,7 +335,47 @@ export class ChatService {
       await this.chat.save(chatRes); // cascade 会自动保存 messages
     }
 
+    // 新会话：异步补真实标题，失败不影响会话创建
+    if (chatId === 0) {
+      void this.fillTitleAsync(chatRes.id, createChatDto.messages);
+    }
+
     return { id: chatRes.id, title };
+  }
+
+  /**
+   * 生成占位标题（不依赖大模型，保证建会话接口快速返回）
+   * @param messages 首条消息
+   * @returns 截断后的标题
+   */
+  private buildFallbackTitle(messages: ChatMessageDto): string {
+    const content = (messages?.content || "").replace(/\s+/g, " ").trim();
+    if (!content) return "新对话";
+    return content.length > 15 ? content.slice(0, 15) : content;
+  }
+
+  /**
+   * 异步生成会话标题并回写数据库
+   * @description 失败只记录日志，不影响已创建的会话与占位标题
+   */
+  private async fillTitleAsync(chatId: number, messages: ChatMessageDto) {
+    try {
+      // 本地模型（Ollama 等）推理极慢，且请求是串行排队：生成标题会把首轮回答堵住几分钟，
+      // 这里直接跳过，保留占位标题。
+      const providerConfig = this.aiService.getDefaultChatConfig();
+      if (providerConfig.provider !== "bailian") {
+        this.logger.log(`当前为本地模型（${providerConfig.model}），跳过标题生成，沿用占位标题`);
+        return;
+      }
+
+      const generated = await this.getDialogueTitle(messages);
+      const nextTitle = (generated || "").replace(/\s+/g, " ").trim().slice(0, 30);
+      if (!nextTitle || nextTitle === this.buildFallbackTitle(messages)) return;
+      await this.chat.update({ id: chatId }, { title: nextTitle });
+      this.logger.log(`会话 ${chatId} 标题已更新：${nextTitle}`);
+    } catch (error) {
+      this.logger.warn(`会话 ${chatId} 标题生成失败（保留占位标题）：${(error as Error)?.message}`);
+    }
   }
   /**
    * 获取当前用户的所有聊天会话ID和标题

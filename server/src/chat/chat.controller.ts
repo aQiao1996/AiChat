@@ -27,11 +27,19 @@ export class ChatController {
     type: "enum",
     enum: ["deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "glm-5.4", "qwen3.5:9b"],
   })
+  @ApiQuery({
+    name: "think",
+    required: false,
+    description: "是否深度思考，默认 1（开启）；传 0 关闭思考直接作答（仅本地 thinking 模型生效，百炼模型忽略）",
+    type: String,
+  })
   @ApiOperation({ summary: "对话(流式)", description: "对话(流式响应)" })
   @ApiResponse({ status: 200, description: "流式响应" })
   @ApiBearerAuth()
-  async stream(@Query("chatId") chatId, @Query("model") model) {
-    return this.chatService.createChatStream(chatId, model);
+  async stream(@Query("chatId") chatId, @Query("model") model, @Query("think") think?: string) {
+    // 未传视为开启（默认深度思考），只有明确传 0/false/off 才关闭
+    const deepThink = think === undefined ? undefined : !["0", "false", "off"].includes(String(think).toLowerCase());
+    return this.chatService.createChatStream(chatId, model, deepThink);
   }
 
   @Get("/userChatMenu")

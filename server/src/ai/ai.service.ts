@@ -12,7 +12,8 @@ export type ChatModel = BailianModel | (string & {});
 // 当前聊天模块支持的 AI 提供商
 export type AIProvider = "openai_compatible" | "bailian";
 // OpenAI Compatible 推理强度
-export type OpenAIReasoningEffort = "low" | "medium" | "high";
+// none = 关闭思考（Ollama 对 thinking 模型支持该取值，实测 qwen3.5:9b 传 none 后不再产出 reasoning 分片）
+export type OpenAIReasoningEffort = "none" | "low" | "medium" | "high";
 
 // 标准化后的 AI 客户端配置
 export interface AIClientConfig {
@@ -34,9 +35,10 @@ export class AIService {
    * - 未配置：走百炼默认模型 deepseek-v4.1-flash-1017
    * - 配置为百炼模型之一：走百炼对应模型
    * - 配置为其他名称（如 qwen3.5:9b）：走 OpenAI compatible 接口，由 OPENAI_COMPATIBLE_BASE_URL 指向本地 Ollama
+   * @param deepThink - 是否深度思考；显式 false 时关闭思考（仅对本 OpenAI compatible 端点的 thinking 模型生效）
    * @returns 默认模型的客户端配置
    */
-  getDefaultChatConfig(): AIClientConfig {
+  getDefaultChatConfig(deepThink?: boolean): AIClientConfig {
     const configured = this.configService.get<string>("AI_DEFAULT_MODEL")?.trim();
 
     if (configured && this.isBailianModel(configured)) {
@@ -44,7 +46,7 @@ export class AIService {
     }
 
     if (configured) {
-      return this.createOpenAICompatibleConfig(configured);
+      return this.createOpenAICompatibleConfig(configured, deepThink);
     }
 
     return this.createBailianConfig(DEFAULT_BAILIAN_MODEL);
@@ -53,29 +55,37 @@ export class AIService {
   /**
    * 根据模型名称获取对应的聊天配置
    * @param model 模型名称；百炼模型走百炼，其他名称走 OpenAI compatible，未传时走默认配置
+   * @param deepThink 是否深度思考；显式 false 时关闭思考
    * @returns 标准化后的客户端配置
    */
-  getChatConfig(model?: string): AIClientConfig {
+  getChatConfig(model?: string, deepThink?: boolean): AIClientConfig {
     if (this.isBailianModel(model)) {
+      // 本地环境通常没有百炼 key，此时按默认配置（如本地 Ollama）处理，避免前端选了百炼模型就直接 500
+      if (!this.configService.get<string>("DATABASE_DASHSCOPE_API_KEY")) {
+        this.logger.warn(`未配置 DATABASE_DASHSCOPE_API_KEY，模型 ${model} 回落到默认模型`);
+        return this.getDefaultChatConfig(deepThink);
+      }
+      // 百炼侧不接受 reasoning_effort=none，深度思考开关对其不生效，保持原有行为
       return this.createBailianConfig(model);
     }
 
     if (model) {
-      return this.createOpenAICompatibleConfig(model);
+      return this.createOpenAICompatibleConfig(model, deepThink);
     }
 
-    return this.getDefaultChatConfig();
+    return this.getDefaultChatConfig(deepThink);
   }
 
   /**
    * 创建 OpenAI Compatible 客户端配置（本地 Ollama 等）
    * @param model 显式指定的模型名
+   * @param deepThink 是否深度思考；false 时推理强度取 none
    * @returns 自定义 AI 客户端、模型和推理强度
    */
-  private createOpenAICompatibleConfig(model: string): AIClientConfig {
+  private createOpenAICompatibleConfig(model: string, deepThink?: boolean): AIClientConfig {
     const apiKey = this.getRequiredConfig("OPENAI_COMPATIBLE_API_KEY");
     const baseURL = this.getRequiredConfig("OPENAI_COMPATIBLE_BASE_URL");
-    const reasoningEffort = this.getReasoningEffort();
+    const reasoningEffort = this.getReasoningEffort(deepThink);
 
     this.logger.log(`使用自定义 AI 模型: ${model} @ ${baseURL}, reasoning=${reasoningEffort}`);
 
@@ -107,11 +117,17 @@ export class AIService {
 
   /**
    * 获取自定义 AI 的推理强度
+   * @param deepThink 是否深度思考；显式 false 时直接取 none（关闭思考）
    * @returns 兼容 OpenAI SDK 的推理强度值
    */
-  private getReasoningEffort(): OpenAIReasoningEffort {
+  private getReasoningEffort(deepThink?: boolean): OpenAIReasoningEffort {
+    // 关闭深度思考：Ollama 兼容端点认 none，thinking 模型会跳过思考直接作答
+    if (deepThink === false) {
+      return "none";
+    }
+
     const configured = this.configService.get<string>("OPENAI_COMPATIBLE_REASONING_EFFORT")?.toLowerCase();
-    if (configured === "medium" || configured === "high") {
+    if (configured === "none" || configured === "medium" || configured === "high") {
       return configured;
     }
 
