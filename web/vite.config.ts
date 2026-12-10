@@ -35,6 +35,12 @@ export default defineConfig(({ mode, command }) => {
           changeOrigin: true,
           rewrite: p => p.replace(/^\/dev-api/, ""),
         },
+        // 应用里 VITE_APP_BASE_URL=/api，dev 环境同样需要转发，否则 /api/* 会 404
+        "/api": {
+          target: apiTarget,
+          changeOrigin: true,
+          rewrite: p => p.replace(/^\/api/, ""),
+        },
       },
     },
     // vite preview 不会复用 server.proxy，需要单独配置，否则预览环境请求 /api 会 404
