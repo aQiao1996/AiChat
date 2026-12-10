@@ -35,6 +35,7 @@ stats.html
 docs/.vitepress/cache
 
 .history/
+.workbuddy/
 
 # 本地部署手册与脚本（含服务器凭据，勿提交）
 DEPLOY.md
