@@ -14,9 +14,14 @@ const items: MenuProps["items"] = [
   ...modelItems,
 ];
 
+/**
+ * 对话模型选择器
+ * @description 位于输入框底部工具条左侧：模型切换属于「本次对话的即时参数」，与输入、发送属同一操作域
+ */
 export const ModelSelect = () => {
   const { model } = useAppSelector(state => state.chat);
   const dispatch = useAppDispatch();
+
   /**
    * 处理模型切换的点击事件
    * @param param0 点击的菜单项，key 为模型名称
@@ -28,9 +33,12 @@ export const ModelSelect = () => {
 
   return (
     <Dropdown menu={{ items, selectable: true, selectedKeys: [model || ""], onClick: handleModelClick }}>
-      <a className="cursor-pointer text-18 !text-black hover:!text-[#1890ff]" onClick={e => e.preventDefault()}>
-        <Space>
-          <ApiOutlined />
+      <a
+        className="cursor-pointer text-14 !text-color-subtitle hover:!text-[#4096ff]"
+        onClick={e => e.preventDefault()}
+      >
+        <Space size={4}>
+          <ApiOutlined className="text-14" />
           <span className="text-14">{model}</span>
         </Space>
       </a>

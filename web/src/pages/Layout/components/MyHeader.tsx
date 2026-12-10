@@ -1,8 +1,7 @@
-import { LogoutOutlined } from "@ant-design/icons";
-import { Avatar, Dropdown } from "antd";
+import { LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from "@ant-design/icons";
+import { Avatar, Dropdown, Tooltip } from "antd";
 import { useNavigate } from "react-router-dom";
 import { Prism } from "./Prism";
-import { ModelSelect } from "./ModelSelect";
 import AvatarImage from "@/assets/images/avatar.png";
 import { useAppSelector, useAppDispatch } from "@/store";
 import { logout } from "@/store/modules/user";
@@ -12,7 +11,12 @@ import type { MenuProps } from "antd";
 
 const items: MenuProps["items"] = [{ key: "logout", label: <span>退出登录</span>, icon: <LogoutOutlined /> }];
 
-const MyHeader = () => {
+interface IMyHeaderProps {
+  collapsed: boolean;
+  onToggle: () => void;
+}
+
+const MyHeader = ({ collapsed, onToggle }: IMyHeaderProps) => {
   const { title } = useAppSelector(state => state.chat);
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
@@ -32,10 +36,20 @@ const MyHeader = () => {
   };
 
   return (
-    <div className="flex items-center justify-between">
-      <div className="text-20 font-bold text-gray-800">{title}</div>
+    <div className="flex items-center justify-between h-full">
+      <div className="flex items-center gap-16">
+        {/* 侧栏展开/收起：位于 Header 左上角，收起后位置不变、始终可见 */}
+        <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"}>
+          <span
+            className="flex items-center justify-center w-32 h-32 rounded-4 cursor-pointer text-18 !text-[#333] hover:!bg-[#eeeeee80] hover:!text-[#4096ff]"
+            onClick={onToggle}
+          >
+            {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+          </span>
+        </Tooltip>
+        <div className="text-20 font-bold text-gray-800">{title}</div>
+      </div>
       <div className="flex items-center gap-24">
-        <ModelSelect />
         <Prism />
         <Dropdown menu={{ items, onClick: handleMenuClick }}>
           <a className="cursor-pointer" onClick={e => e.preventDefault()}>

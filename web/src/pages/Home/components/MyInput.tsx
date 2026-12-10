@@ -3,6 +3,7 @@ import { useImperativeHandle, useRef, useState } from "react";
 import { useAppDispatch } from "@/store";
 import { setLoading } from "@/store/modules/chat";
 import { LoadingOutlined, PauseCircleOutlined, SendOutlined } from "@ant-design/icons";
+import { ModelSelect } from "./ModelSelect";
 import type { IMyInputChildMethods, TEventSource, TState } from "..";
 
 const { TextArea } = Input;
@@ -112,8 +113,10 @@ const MyInput = ({ sendMessage, eventSource, ref }: IMyInputProps) => {
           onCompositionStart={()=> isComposing.current = true}
           onCompositionEnd={()=> isComposing.current = false}
         />
-        <div className="flex items-center justify-end">
-          {<MyInputIcon state={sendBtnState} value={value} handleStopAnswer={handleStopAnswer} />}
+        <div className="flex items-center justify-between">
+          {/* 模型切换：与输入、发送同属一次对话的即时操作域 */}
+          <ModelSelect />
+          <MyInputIcon state={sendBtnState} value={value} handleStopAnswer={handleStopAnswer} />
         </div>
       </div>
     </>

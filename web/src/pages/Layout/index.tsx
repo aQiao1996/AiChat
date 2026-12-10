@@ -22,11 +22,12 @@ const LayoutPage = () => {
           style={{ background: colorBgContainer, marginRight: "24px" }}
         >
           {/*  */}
-          <Navbar collapsed={collapsed} onToggle={() => setCollapsed(prev => !prev)} />
+          {/* 侧栏品牌与历史列表；展开/收起按钮已移到 Header 左上角 */}
+          <Navbar collapsed={collapsed} />
         </Sider>
         <Layout>
           <Header style={{ background: colorBgContainer }} className="!px-24">
-            <MyHeader />
+            <MyHeader collapsed={collapsed} onToggle={() => setCollapsed(prev => !prev)} />
           </Header>
           <Content style={{ background: colorBgContainer, margin: "24px 24px 0 0", borderRadius: borderRadiusLG }}>
             {/* 二级路由出口 */}

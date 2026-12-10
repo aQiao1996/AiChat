@@ -1,14 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Avatar, Divider, Dropdown, Input, message, Modal, Tooltip, type MenuProps } from "antd";
-import {
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  MessageOutlined,
-  MoreOutlined,
-  SearchOutlined,
-} from "@ant-design/icons";
+import { Divider, Dropdown, Input, message, Modal, Tooltip, type MenuProps } from "antd";
+import { MessageOutlined, MoreOutlined, SearchOutlined } from "@ant-design/icons";
 import { useAppSelector, useAppDispatch } from "@/store";
-import AvatarImage from "@/assets/images/avatar.png";
 import {
   updateMessages,
   setTitle,
@@ -24,10 +17,9 @@ const { TextArea, Search } = Input;
 
 interface INavbarProps {
   collapsed: boolean;
-  onToggle: () => void;
 }
 
-const Navbar = ({ collapsed, onToggle }: INavbarProps) => {
+const Navbar = ({ collapsed }: INavbarProps) => {
   const dispatch = useAppDispatch();
   const { currentChatId } = useAppSelector(state => state.user);
   const [chatsHistory, setChatsHistory] = useState<ICreateChatResponse[]>([]);
@@ -169,24 +161,9 @@ const Navbar = ({ collapsed, onToggle }: INavbarProps) => {
       </Modal>
 
       <div className="p-24">
-        {/*  */}
-        <div className="h-100 flex items-center">
-          <div className="flex-1">
-            <div className="flex items-center">
-              <Avatar style={{ verticalAlign: "middle" }} size="large" src={AvatarImage}>
-                胖虎
-              </Avatar>
-              {!collapsed && <span className="ml-8 font-bold text-18">胖虎</span>}
-            </div>
-          </div>
-          {/* 侧栏收起/展开 */}
-          <div>
-            <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"}>
-              <span className="cursor-pointer text-18 !text-[#333] hover:!text-[#4096ff]" onClick={onToggle}>
-                {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              </span>
-            </Tooltip>
-          </div>
+        {/* 品牌位：纯文字，与 Header 右上角的账号入口不重复 */}
+        <div className={`h-100 flex items-center ${collapsed ? "justify-center" : ""}`}>
+          <span className="text-20 font-bold text-color-title">{collapsed ? "胖" : "胖虎"}</span>
         </div>
         <Divider />
         {/*  */}
