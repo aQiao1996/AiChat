@@ -1,8 +1,9 @@
-// DeepSeek 模型列表，与后端 chat.controller 支持的 enum 保持一致
+// 百炼模型列表，与后端 ai.service 的 BAILIAN_MODELS 保持一致
 
 enum Model {
-  flash = "deepseek-v4.1-flash",
   flash1017 = "deepseek-v4.1-flash-1017",
+  kimi = "kimi-k3.1-pro",
+  glm = "glm-5.4",
 }
 
 export default Model;

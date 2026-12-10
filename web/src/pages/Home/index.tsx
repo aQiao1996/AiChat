@@ -77,8 +77,10 @@ const Home = () => {
    * - 错误处理
    */
   const createChatStream = (params: IStreamParams) => {
-    // 默认使用 deepseek-v4.1-flash，由后端路由到对应模型
-    const streamUrl = new URL(`${import.meta.env.VITE_APP_BASE_URL}/chat/chatStream`, window.location.origin);
+    // 默认使用 deepseek-v4.1-flash-1017，用户可在输入框内切换其他百炼模型
+    // 未注入 VITE_APP_BASE_URL 时兜底为 /api（否则会得到 "undefined/chat/chatStream"）
+    const apiBase = (import.meta.env.VITE_APP_BASE_URL || "/api").replace(/\/$/, "");
+    const streamUrl = new URL(`${apiBase}/chat/chatStream`, window.location.origin);
     streamUrl.searchParams.set("chatId", String(params.chatId));
     if (params.model) {
       streamUrl.searchParams.set("model", params.model);

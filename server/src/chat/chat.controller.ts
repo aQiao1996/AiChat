@@ -22,9 +22,10 @@ export class ChatController {
   @ApiQuery({
     name: "model",
     required: false,
-    description: "模型名称,支持 deepseek-v4.1-flash（不可用时自动回退 deepseek-v4.1-flash-1017）与本地 qwen3.5:9b（由 AI_DEFAULT_MODEL 决定默认值）",
+    description:
+      "模型名称，可选三种百炼模型：deepseek-v4.1-flash-1017（默认，最快）、kimi-k3.1-pro（中文与长上下文最强）、glm-5.4（深度推理）；本地 qwen3.5:9b 由 AI_DEFAULT_MODEL 决定默认值",
     type: "enum",
-    enum: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "qwen3.5:9b"],
+    enum: ["deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "glm-5.4", "qwen3.5:9b"],
   })
   @ApiOperation({ summary: "对话(流式)", description: "对话(流式响应)" })
   @ApiResponse({ status: 200, description: "流式响应" })

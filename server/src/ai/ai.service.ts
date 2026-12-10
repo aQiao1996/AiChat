@@ -2,20 +2,15 @@ import { Injectable, InternalServerErrorException, Logger } from "@nestjs/common
 import { ConfigService } from "@nestjs/config";
 import OpenAI from "openai";
 
-// 当前使用的 DeepSeek 模型（主模型）
-export const DEEPSEEK_PRIMARY_MODEL = "deepseek-v4.1-flash" as const;
-// 主模型不可用时的备用模型
-export const DEEPSEEK_FALLBACK_MODEL = "deepseek-v4.1-flash-1017" as const;
-export type DeepseekModel = typeof DEEPSEEK_PRIMARY_MODEL | typeof DEEPSEEK_FALLBACK_MODEL;
-// 自定义 AI 可选模型
-export type CustomAIModel = "gpt-5.4" | "qwen3.5:9b";
-// 当前聊天模块支持的所有模型
-export type ChatModel = DeepseekModel | CustomAIModel;
-
-// 本地 Ollama 模型（通过 OpenAI compatible 接口访问）
-export const LOCAL_OLLAMA_MODEL = "qwen3.5:9b" as const;
+// 百炼 compatible-mode 当前启用的三个模型（与前端下拉选项、chat.controller 文档保持一致）
+export const BAILIAN_MODELS = ["deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "glm-5.4"] as const;
+export type BailianModel = (typeof BAILIAN_MODELS)[number];
+// 默认模型：三者中首字延迟最低、思考链最短
+export const DEFAULT_BAILIAN_MODEL: BailianModel = "deepseek-v4.1-flash-1017";
+// 聊天模块支持的模型：百炼模型 + 任意本地 Ollama 模型名（本地名不设限）
+export type ChatModel = BailianModel | (string & {});
 // 当前聊天模块支持的 AI 提供商
-export type AIProvider = "openai_compatible" | "deepseek";
+export type AIProvider = "openai_compatible" | "bailian";
 // OpenAI Compatible 推理强度
 export type OpenAIReasoningEffort = "low" | "medium" | "high";
 
@@ -36,72 +31,50 @@ export class AIService {
   /**
    * 获取默认聊天配置
    * 通过 AI_DEFAULT_MODEL 环境变量切换本地/云端模型：
-   * - 未配置或配置为 DeepSeek 模型时，走百炼 DeepSeek（保持生产部署行为不变）
-   * - 配置为 qwen3.5:9b 时，走本地 Ollama（OpenAI compatible 接口）
+   * - 未配置：走百炼默认模型 deepseek-v4.1-flash-1017
+   * - 配置为百炼模型之一：走百炼对应模型
+   * - 配置为其他名称（如 qwen3.5:9b）：走 OpenAI compatible 接口，由 OPENAI_COMPATIBLE_BASE_URL 指向本地 Ollama
    * @returns 默认模型的客户端配置
    */
   getDefaultChatConfig(): AIClientConfig {
-    const configured = this.configService.get<string>("AI_DEFAULT_MODEL");
-    if (configured === LOCAL_OLLAMA_MODEL) {
-      return this.createOpenAICompatibleConfig(LOCAL_OLLAMA_MODEL);
+    const configured = this.configService.get<string>("AI_DEFAULT_MODEL")?.trim();
+
+    if (configured && this.isBailianModel(configured)) {
+      return this.createBailianConfig(configured);
     }
-    return this.createDeepseekConfig(DEEPSEEK_PRIMARY_MODEL);
-  }
 
-  /**
-   * 获取备用模型配置（主模型不可用时回退）
-   */
-  getFallbackChatConfig(): AIClientConfig {
-    return this.createDeepseekConfig(DEEPSEEK_FALLBACK_MODEL);
-  }
-
-  /**
-   * 执行 AI 调用，DeepSeek 主模型失败时自动回退到备用模型
-   * @param config 主模型配置
-   * @param call 实际调用逻辑，回退时会收到备用模型配置
-   * @returns 调用结果
-   */
-  async withFallback<T>(config: AIClientConfig, call: (config: AIClientConfig) => Promise<T>): Promise<T> {
-    try {
-      return await call(config);
-    } catch (error) {
-      if (config.provider !== "deepseek" || config.model === DEEPSEEK_FALLBACK_MODEL) {
-        throw error;
-      }
-
-      this.logger.warn(`主模型 ${config.model} 调用失败，回退到备用模型 ${DEEPSEEK_FALLBACK_MODEL}: ${error}`);
-      return await call(this.getFallbackChatConfig());
+    if (configured) {
+      return this.createOpenAICompatibleConfig(configured);
     }
+
+    return this.createBailianConfig(DEFAULT_BAILIAN_MODEL);
   }
 
   /**
    * 根据模型名称获取对应的聊天配置
-   * @param model 模型名称,未传或非 DeepSeek 模型时走主模型
+   * @param model 模型名称；百炼模型走百炼，其他名称走 OpenAI compatible，未传时走默认配置
    * @returns 标准化后的客户端配置
    */
   getChatConfig(model?: string): AIClientConfig {
-    if (this.isDeepseekModel(model)) {
-      return this.createDeepseekConfig(model);
+    if (this.isBailianModel(model)) {
+      return this.createBailianConfig(model);
     }
 
-    if (model === LOCAL_OLLAMA_MODEL) {
-      return this.createOpenAICompatibleConfig(LOCAL_OLLAMA_MODEL);
+    if (model) {
+      return this.createOpenAICompatibleConfig(model);
     }
 
     return this.getDefaultChatConfig();
   }
 
   /**
-   * 创建自定义 OpenAI Compatible 客户端配置
-   * @param modelOverride 显式指定的模型；未提供时读取 OPENAI_COMPATIBLE_MODEL
+   * 创建 OpenAI Compatible 客户端配置（本地 Ollama 等）
+   * @param model 显式指定的模型名
    * @returns 自定义 AI 客户端、模型和推理强度
    */
-  private createOpenAICompatibleConfig(modelOverride?: CustomAIModel): AIClientConfig {
+  private createOpenAICompatibleConfig(model: string): AIClientConfig {
     const apiKey = this.getRequiredConfig("OPENAI_COMPATIBLE_API_KEY");
     const baseURL = this.getRequiredConfig("OPENAI_COMPATIBLE_BASE_URL");
-    const model = (modelOverride ||
-      this.configService.get<string>("OPENAI_COMPATIBLE_MODEL") ||
-      "gpt-5.4") as CustomAIModel;
     const reasoningEffort = this.getReasoningEffort();
 
     this.logger.log(`使用自定义 AI 模型: ${model} @ ${baseURL}, reasoning=${reasoningEffort}`);
@@ -115,19 +88,19 @@ export class AIService {
   }
 
   /**
-   * 创建 DeepSeek 客户端配置
-   * @param model DeepSeek 模型名称
-   * @returns DeepSeek 对应客户端和模型配置
+   * 创建百炼客户端配置
+   * @param model 百炼模型名称
+   * @returns 百炼对应客户端和模型配置
    */
-  private createDeepseekConfig(model: DeepseekModel): AIClientConfig {
+  private createBailianConfig(model: BailianModel): AIClientConfig {
     const apiKey = this.getRequiredConfig("DATABASE_DASHSCOPE_API_KEY");
     const baseURL = this.getRequiredConfig("DATABASE_DASHSCOPE_API_URL");
 
-    this.logger.log(`使用 DeepSeek 模型: ${model} @ ${baseURL}`);
+    this.logger.log(`使用百炼模型: ${model} @ ${baseURL}`);
 
     return {
       client: new OpenAI({ apiKey, baseURL }),
-      provider: "deepseek",
+      provider: "bailian",
       model,
     };
   }
@@ -163,11 +136,11 @@ export class AIService {
   }
 
   /**
-   * 判断当前模型是否为 DeepSeek 模型
+   * 判断是否为百炼已启用的模型
    * @param model 模型名称
-   * @returns 是否为支持的 DeepSeek 模型
+   * @returns 是否为百炼模型
    */
-  private isDeepseekModel(model?: string): model is DeepseekModel {
-    return model === DEEPSEEK_PRIMARY_MODEL || model === DEEPSEEK_FALLBACK_MODEL;
+  private isBailianModel(model?: string): model is BailianModel {
+    return !!model && (BAILIAN_MODELS as readonly string[]).includes(model);
   }
 }

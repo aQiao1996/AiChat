@@ -10,7 +10,7 @@ import { User } from "src/user/entities/user.entity";
 import type { Repository } from "typeorm";
 import type { Request } from "express";
 import type { CreateChatDto, ChatMessageDto } from "./dto/create-chat.dto";
-import { AIService, type ChatModel, type DeepseekModel } from "src/ai/ai.service";
+import { AIService, type ChatModel } from "src/ai/ai.service";
 
 // 扩展 Delta 类型定义
 interface Delta {
@@ -33,7 +33,7 @@ export class ChatService {
    * 创建聊天流式响应
    *
    * @param chatId - 聊天ID
-   * @param model - 使用的模型类型，当前为 "deepseek-v4.1-flash"
+   * @param model - 模型名称，默认 deepseek-v4.1-flash-1017，可选 kimi-k3.1-pro / glm-5.4
    * @returns Observable 流,包含 reasoning(思考过程)和 answer(回答内容)
    * @throws Error 当找不到对应的聊天记录时
    *
@@ -45,7 +45,7 @@ export class ChatService {
    * - 解析并发送思考过程和回答内容
    * - 错误处理和资源清理
    */
-  async createChatStream(chatId: number, model?: DeepseekModel) {
+  async createChatStream(chatId: number, model?: ChatModel) {
     const subject = new Subject<{
       type: "reasoning" | "answer" | "complete";
       content?: string;
@@ -76,15 +76,16 @@ export class ChatService {
       // 计算 tokens
       const tokenizer = get_encoding("cl100k_base"); // 通用编码
       // https://bailian.console.aliyun.com/?tab=api#/api/?type=model&url=https%3A%2F%2Fhelp.aliyun.com%2Fdocument_detail%2F2868565.html
-      const MAX_TOKENS_MAP: Record<ChatModel, number> = {
-        "gpt-5.4": 8192,
-        "deepseek-v4.1-flash": 8192,
+      // 各模型上下文预算（超出后从头截断旧消息），未列出的模型统一按 8192 处理
+      const MAX_TOKENS_MAP: Record<string, number> = {
         "deepseek-v4.1-flash-1017": 8192,
+        "kimi-k3.1-pro": 8192,
+        "glm-5.4": 8192,
         "qwen3.5:9b": 8192,
       };
-      // 未显式指定模型时,由 AI_DEFAULT_MODEL 决定（默认 deepseek-v4.1-flash）
+      // 未显式指定模型时,由 AI_DEFAULT_MODEL 决定（线上默认 deepseek-v4.1-flash-1017）
       const chatConfig = this.aiService.getChatConfig(model);
-      const maxTokens = MAX_TOKENS_MAP[chatConfig.model];
+      const maxTokens = MAX_TOKENS_MAP[chatConfig.model] ?? 8192;
 
       // 计算当前 Token 数量
       let currentTokens = 0;
@@ -119,9 +120,7 @@ export class ChatService {
         requestBody.reasoning_effort = chatConfig.reasoningEffort;
       }
 
-      const stream = await this.aiService.withFallback(chatConfig, cfg =>
-        cfg.client.chat.completions.create({ ...requestBody, model: cfg.model })
-      );
+      const stream = await chatConfig.client.chat.completions.create(requestBody);
 
       // AbortController 超时控制
       const abortController = new AbortController();
@@ -235,7 +234,7 @@ export class ChatService {
           "- 避免模糊词汇（如'问题'、'错误'），尽量具体（如'数组越界异常处理'）",
       },
     ];
-    // 标题生成统一复用默认 deepseek-v4.1-flash 模型
+    // 标题生成统一复用默认模型（线上为 deepseek-v4.1-flash-1017）
     const chatConfig = this.aiService.getDefaultChatConfig();
     const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model: chatConfig.model,
@@ -246,9 +245,7 @@ export class ChatService {
       requestBody.reasoning_effort = chatConfig.reasoningEffort;
     }
 
-    const completion = await this.aiService.withFallback(chatConfig, cfg =>
-      cfg.client.chat.completions.create({ ...requestBody, model: cfg.model })
-    );
+    const completion = await chatConfig.client.chat.completions.create(requestBody);
     const title = completion.choices[0].message.content;
     return title;
   }

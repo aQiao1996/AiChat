@@ -8,57 +8,66 @@ describe("AIService", () => {
       get: jest.fn((key: string) => values[key]),
     }) as unknown as ConfigService;
 
-  it("uses deepseek-v4.1-flash by default", () => {
-    const service = new AIService(
-      createConfigService({
-        DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
-        DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
-      })
-    );
+  const bailianEnv = {
+    DATABASE_DASHSCOPE_API_KEY: "bailian-key",
+    DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
+  };
+
+  it("uses deepseek-v4.1-flash-1017 as the default model", () => {
+    const service = new AIService(createConfigService(bailianEnv));
 
     const config = service.getDefaultChatConfig();
 
-    expect(config.provider).toBe("deepseek");
-    expect(config.model).toBe("deepseek-v4.1-flash");
+    expect(config.provider).toBe("bailian");
+    expect(config.model).toBe("deepseek-v4.1-flash-1017");
     expect(config.reasoningEffort).toBeUndefined();
   });
 
-  it("routes explicit deepseek-v4.1-flash to the deepseek client", () => {
+  it.each(["deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "glm-5.4"])(
+    "routes explicit %s to the bailian client",
+    model => {
+      const service = new AIService(createConfigService(bailianEnv));
+
+      const config = service.getChatConfig(model);
+
+      expect(config.provider).toBe("bailian");
+      expect(config.model).toBe(model);
+    }
+  );
+
+  it("routes AI_DEFAULT_MODEL=qwen3.5:9b to the local OpenAI compatible client", () => {
     const service = new AIService(
       createConfigService({
-        DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
-        DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
-      })
-    );
-
-    const config = service.getChatConfig("deepseek-v4.1-flash");
-
-    expect(config.provider).toBe("deepseek");
-    expect(config.model).toBe("deepseek-v4.1-flash");
-  });
-
-  it("falls back to deepseek-v4.1-flash-1017 when the primary model fails", async () => {
-    const service = new AIService(
-      createConfigService({
-        DATABASE_DASHSCOPE_API_KEY: "deepseek-key",
-        DATABASE_DASHSCOPE_API_URL: "https://dashscope.example.com/compatible-mode/v1",
+        ...bailianEnv,
+        AI_DEFAULT_MODEL: "qwen3.5:9b",
+        OPENAI_COMPATIBLE_API_KEY: "ollama",
+        OPENAI_COMPATIBLE_BASE_URL: "http://host.docker.internal:11434/v1",
       })
     );
 
     const config = service.getDefaultChatConfig();
-    const seen: string[] = [];
-    const result = await service.withFallback(config, async cfg => {
-      seen.push(cfg.model);
-      if (cfg.model === "deepseek-v4.1-flash") throw new Error("model not exist");
-      return "ok";
-    });
 
-    expect(seen).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"]);
-    expect(result).toBe("ok");
-    expect(service.getFallbackChatConfig().model).toBe("deepseek-v4.1-flash-1017");
+    expect(config.provider).toBe("openai_compatible");
+    expect(config.model).toBe("qwen3.5:9b");
+    expect(config.reasoningEffort).toBe("low");
   });
 
-  it("throws a clear error when deepseek config is missing", () => {
+  it("routes an unknown model name to the local OpenAI compatible client", () => {
+    const service = new AIService(
+      createConfigService({
+        ...bailianEnv,
+        OPENAI_COMPATIBLE_API_KEY: "ollama",
+        OPENAI_COMPATIBLE_BASE_URL: "http://host.docker.internal:11434/v1",
+      })
+    );
+
+    const config = service.getChatConfig("llama3.2:3b");
+
+    expect(config.provider).toBe("openai_compatible");
+    expect(config.model).toBe("llama3.2:3b");
+  });
+
+  it("throws a clear error when bailian config is missing", () => {
     const service = new AIService(createConfigService({}));
 
     expect(() => service.getDefaultChatConfig()).toThrow(InternalServerErrorException);
