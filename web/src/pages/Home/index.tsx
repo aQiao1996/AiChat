@@ -13,6 +13,7 @@ import {
   setTitle,
 } from "@/store/modules/chat";
 import { setCurrentChatId } from "@/store/modules/user";
+import { deleteLastAssistantApi } from "@/api/chat";
 import type { IMessage, IModel } from "@/types/chat";
 
 interface IStreamParams {
@@ -147,20 +148,28 @@ const Home = () => {
 
   /**
    * 重新生成最后一条回答
-   * @description 移除最后一条回答后，基于当前对话重新发起流式请求
+   * @description 先删除服务端最后一条助手消息，避免旧回答被带入上下文；成功后移除本地消息并重新发起流式请求
    */
-  const handleRegenerate = () => {
+  const handleRegenerate = async () => {
     if (!currentChatId || !messages.length) return;
     const lastMessage = messages[messages.length - 1];
     if (lastMessage.role !== "assistant") return;
-    // 移除最后一条回答
-    dispatch(updateMessages({ type: "remove", data: messages.length - 1 }));
     // 关闭上一次的流式连接并重置状态
     eventSource?.close();
     dispatch(setLoading(true));
     MyInputRef.current?.setSendBtnState("loading");
-    // 基于当前对话重新生成
-    createChatStream({ chatId: currentChatId, model });
+    try {
+      await deleteLastAssistantApi(currentChatId);
+      // 移除本地最后一条回答
+      dispatch(updateMessages({ type: "remove", data: messages.length - 1 }));
+      // 基于当前对话重新生成
+      createChatStream({ chatId: currentChatId, model });
+    } catch (error) {
+      console.log("🚀 ~ handleRegenerate ~ error:", error);
+      dispatch(setLoading(false));
+      MyInputRef.current?.setSendBtnState("default");
+      messageApi.error("重新生成失败，请稍后再试");
+    }
   };
 
   useEffect(() => {

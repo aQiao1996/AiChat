@@ -56,6 +56,14 @@ export class ChatController {
     return this.chatService.deleteChat(request);
   }
 
+  @Delete("/lastAssistant")
+  @ApiQuery({ name: "chatId", required: true, description: "消息id", type: Number })
+  @ApiOperation({ summary: "删除最后一条助手消息", description: "重新生成前删除最后一条助手消息" })
+  @ApiBearerAuth()
+  async deleteLastAssistant(@Request() request) {
+    return this.chatService.deleteLastAssistant(request);
+  }
+
   @Put("/updateChatTitle")
   @ApiBody({ type: UpdateChatTitleDto })
   @ApiOperation({ summary: "更新标题", description: "更新标题" })

@@ -57,6 +57,15 @@ export const deleteChatApi = (id: number) => {
 };
 
 /**
+ * 删除指定聊天会话中最后一条助手消息（重新生成前调用）
+ * @param id 聊天ID
+ * @returns 一个 Promise 对象，解析为删除操作结果的字符串信息
+ */
+export const deleteLastAssistantApi = (id: number) => {
+  return request.delete<string>(`/chat/lastAssistant?chatId=${id}`);
+};
+
+/**
  * 更新指定聊天ID的聊天会话标题
  * @param id 聊天ID，用于唯一标识要更新标题的聊天会话
  * @param title 新的聊天会话标题

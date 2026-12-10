@@ -422,6 +422,35 @@ export class ChatService {
   }
 
   /**
+   * 删除指定对话中最后一条 assistant 消息（用于重新生成）
+   *
+   * @param request 请求对象，包含授权 token 和查询参数 chatId
+   * @throws HttpException 当缺少 chatId 或对话不存在、无权访问时抛出异常
+   * @returns 删除成功返回 null，没有可删除的 assistant 消息时也返回 null（幂等）
+   */
+  async deleteLastAssistant(request: Request) {
+    if (!request.query.chatId) {
+      throw new HttpException("缺少 chatId 参数", HttpStatus.BAD_REQUEST);
+    }
+    const token = request.get("authorization");
+    const chatId = Number(request.query.chatId);
+    const userInfo = getTokenUserInfo(token);
+    // 先确认对话归属当前用户，防止越权删除他人消息
+    const chat = await this.chat.findOne({ where: { id: chatId, user: { id: userInfo.id } } });
+    if (!chat) {
+      throw new HttpException(`chatId：${chatId} 不存在或无权访问`, HttpStatus.BAD_REQUEST);
+    }
+    const lastAssistant = await this.message.findOne({
+      where: { chat: { id: chatId }, role: "assistant" },
+      order: { timestamp: "DESC", id: "DESC" },
+    });
+    if (lastAssistant) {
+      await this.message.delete({ id: lastAssistant.id });
+    }
+    return null;
+  }
+
+  /**
    * 更新指定聊天记录的标题
    *
    * @param request 请求对象，包含授权 token、chatId 和 title 查询参数
