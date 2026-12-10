@@ -1,7 +1,7 @@
 import { LockOutlined, UserOutlined } from "@ant-design/icons";
 import { LoginFormPage, ProConfigProvider, ProFormText } from "@ant-design/pro-components";
 import { message, Tabs, theme, type TabsProps } from "antd";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AvatarImage from "@/assets/images/avatar.png";
 import { useAppDispatch } from "@/store";
 import { login, setToken } from "@/store/modules/user";
@@ -25,6 +25,10 @@ const Page = () => {
   const navigate = useNavigate();
   const { executeRecaptcha } = useGoogleReCaptcha();
 
+  // executeRecaptcha 要等谷歌脚本 ready 后才由 Provider 注入，用 ref 保存最新值以便轮询等待
+  const executeRef = useRef(executeRecaptcha);
+  executeRef.current = executeRecaptcha;
+
   // 仅在登录页显示 reCAPTCHA 徽章
   useEffect(() => {
     document.body.classList.add("recaptcha-page");
@@ -40,14 +44,20 @@ const Page = () => {
    */
   const handleReCaptchaVerify = useCallback(async () => {
     if (!recaptchaEnabled) return true;
-    if (!executeRecaptcha) {
+    // 首次进入页面时脚本可能还在加载，先轮询等待就绪（dev 环境尤其明显）
+    const startTime = Date.now();
+    while (!executeRef.current && Date.now() - startTime < 5000) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    const execute = executeRef.current;
+    if (!execute) {
       console.warn("reCAPTCHA 未加载完成");
       messageApi.error("人机验证脚本未加载，请刷新页面或检查网络后重试");
       return false;
     }
     try {
       // 调用 reCAPTCHA 获取 token
-      const captchaToken = await executeRecaptcha("login"); // "login" 是 action 名称（自定义）
+      const captchaToken = await execute("login"); // "login" 是 action 名称（自定义）
       await verifyRecaptchaApi(captchaToken, "login");
       return true;
     } catch (error) {
@@ -55,7 +65,7 @@ const Page = () => {
       messageApi.error("reCAPTCHA 验证失败，请重试");
       return false;
     }
-  }, [executeRecaptcha, messageApi]);
+  }, [messageApi]);
 
   /**
    * 处理登录表单提交

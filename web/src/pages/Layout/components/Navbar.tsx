@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Divider, Dropdown, Input, message, Modal, Tooltip, type MenuProps } from "antd";
-import { MessageOutlined, MoreOutlined, SearchOutlined } from "@ant-design/icons";
+import { MessageOutlined, MoreOutlined, SearchOutlined, LoadingOutlined } from "@ant-design/icons";
 import { useAppSelector, useAppDispatch } from "@/store";
 import {
   updateMessages,
+  setActiveMessages,
   setTitle,
   getUserChatMenu,
   getMessagesHistory,
@@ -22,12 +23,15 @@ interface INavbarProps {
 const Navbar = ({ collapsed }: INavbarProps) => {
   const dispatch = useAppDispatch();
   const { currentChatId } = useAppSelector(state => state.user);
+  const { streamingChatIds } = useAppSelector(state => state.chat);
   const [chatsHistory, setChatsHistory] = useState<ICreateChatResponse[]>([]);
   const [messageApi, contextHolder] = message.useMessage();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [inputValue, setInputValue] = useState("");
   const [searchValue, setSearchValue] = useState(""); // 搜索历史对话
   const currentChatData = useRef<ICreateChatResponse>(null);
+  // 拉取历史消息的请求序号：只让最后一次发起的请求结果生效，避免快速切换时异步响应乱序覆盖
+  const historyReqSeq = useRef(0);
 
   const items: MenuProps["items"] = [
     { key: "rename", label: <span>重命名</span> },
@@ -60,7 +64,8 @@ const Navbar = ({ collapsed }: INavbarProps) => {
   const handleNewChat = () => {
     dispatch(setCurrentChatId(0));
     dispatch(setTitle("新对话"));
-    dispatch(updateMessages({ type: "update", data: [] }));
+    // 显示新对话欢迎语（切换到 chatId=0，无缓存则欢迎语）
+    dispatch(setActiveMessages({ chatId: 0 }));
   };
 
   /**
@@ -73,6 +78,8 @@ const Navbar = ({ collapsed }: INavbarProps) => {
     if (item.id === currentChatId) return;
     dispatch(setCurrentChatId(item.id));
     dispatch(setTitle(item.title));
+    // 先恢复缓存（无缓存则显示欢迎语，避免切换瞬间闪空白），再异步拉取最新历史
+    dispatch(setActiveMessages({ chatId: item.id }));
     getCurrentChatMessages(item.id);
   };
 
@@ -112,9 +119,15 @@ const Navbar = ({ collapsed }: INavbarProps) => {
    */
   const getCurrentChatMessages = async (id: number) => {
     if (id === 0) return;
+    // 目标会话正在流式回答中：本地缓存（乐观气泡 + 已落库历史 + 可能已 complete 的回答）是最新的，
+    // 服务端历史可能缺最新回答（complete 早于后端 save），跳过覆盖，等 complete 写入缓存后自然补全。
+    if (streamingChatIds.includes(id)) return;
+    // 递增序号，只让最后一次发起的结果生效，防止快速切换会话时旧请求后返回覆盖新会话
+    const seq = ++historyReqSeq.current;
     const { data } = await dispatch(getMessagesHistory(id)).unwrap();
+    if (seq !== historyReqSeq.current) return; // 已被更新的请求取代，丢弃过期响应
     if (!data) return;
-    dispatch(updateMessages({ type: "update", data: data.messages }));
+    dispatch(updateMessages({ chatId: id, type: "update", data: data.messages }));
   };
 
   /**
@@ -196,12 +209,15 @@ const Navbar = ({ collapsed }: INavbarProps) => {
           {filteredChats.map(item => (
             <Tooltip title={collapsed ? item.title : ""} placement="right" key={item.id}>
               <div
-                className={`!text-[#333] flex cursor-pointer px-4 py-8 rounded-8 mb-8 hover:bg-[#eeeeee80] ${
+                className={`!text-[#333] flex items-center cursor-pointer px-4 py-8 rounded-8 mb-8 hover:bg-[#eeeeee80] ${
                   currentChatId === item.id ? "bg-[#eeeeee80]" : ""
                 }`}
                 onClick={() => handleItemClick(item)}
               >
                 {!collapsed && <span className="text-16 mr-8 flex-1 truncate">{item.title}</span>}
+                {!collapsed && streamingChatIds.includes(item.id) && (
+                  <LoadingOutlined className="text-14 mr-8 !text-[#4096ff] animate-spin shrink-0" />
+                )}
                 {!collapsed && (
                   <Dropdown
                     menu={{

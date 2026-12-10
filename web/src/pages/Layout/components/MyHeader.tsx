@@ -5,7 +5,7 @@ import { Prism } from "./Prism";
 import AvatarImage from "@/assets/images/avatar.png";
 import { useAppSelector, useAppDispatch } from "@/store";
 import { logout } from "@/store/modules/user";
-import { updateMessages, setTitle } from "@/store/modules/chat";
+import { resetChat, setTitle } from "@/store/modules/chat";
 
 import type { MenuProps } from "antd";
 
@@ -28,8 +28,8 @@ const MyHeader = ({ collapsed, onToggle }: IMyHeaderProps) => {
   const handleMenuClick: MenuProps["onClick"] = ({ key }) => {
     if (key === "logout") {
       dispatch(logout());
-      // 清空当前聊天内容，避免下一个账号看到残留消息
-      dispatch(updateMessages({ type: "update", data: [] }));
+      // 清空所有聊天内容，避免下一个账号看到残留消息
+      dispatch(resetChat());
       dispatch(setTitle("新对话"));
       navigate("/login");
     }
