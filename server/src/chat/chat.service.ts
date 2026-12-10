@@ -53,18 +53,27 @@ export class ChatService {
    * - 解析并发送思考过程和回答内容
    * - 错误处理和资源清理
    */
-  async createChatStream(chatId: number, model?: ChatModel, deepThink?: boolean) {
+  async createChatStream(chatId: number, model: ChatModel | undefined, deepThink: boolean | undefined, request: Request) {
     const subject = new Subject<{
-      type: "reasoning" | "answer" | "complete";
-      content?: string;
-      role: "user" | "assistant";
+      // Nest SSE 标准消息格式：SseStream 只把 data 字段输出为 SSE 数据（type 留在 data 内，供前端 onmessage 解析），
+      // 不要把 type 提到外层——那会被当作 SSE 事件名，导致前端 onmessage 收不到
+      data: {
+        type: "reasoning" | "answer" | "complete";
+        content?: string;
+        role: "user" | "assistant";
+      };
     }>();
 
     try {
+      // 强制校验会话归属当前用户，防止遍历 chatId 越权读取他人对话上下文
+      const token = request.get("authorization");
+      const userInfo = getTokenUserInfo(token);
+      const numericChatId = Number(chatId);
+
       const [chat, latestMessage] = await Promise.all([
-        this.chat.findOneBy({ id: chatId }),
+        this.chat.findOne({ where: { id: numericChatId, user: { id: userInfo.id } } }),
         this.message.find({
-          where: { chat: { id: chatId } },
+          where: { chat: { id: numericChatId } },
           // 时间戳相同时用 id 兜底，保证顺序稳定
           order: { timestamp: "DESC", id: "DESC" },
           take: MAX_WINDOW_MESSAGES, // 多轮对话，先取最近若干条，后续再按 token 预算与完整回合裁剪
@@ -72,7 +81,7 @@ export class ChatService {
       ]);
 
       if (!chat) {
-        throw new Error(`Chat with ID ${chatId} not found`);
+        throw new Error("Chat not found or access denied");
       }
 
       const rawMessages = latestMessage
@@ -205,21 +214,19 @@ export class ChatService {
             // 思考过程
             if (reasoningDelta) {
               subject.next({
-                type: "reasoning",
-                content: reasoningDelta,
-                role: "assistant",
+                data: { type: "reasoning", content: reasoningDelta, role: "assistant" },
               });
               reasoningResult += reasoningDelta;
             }
             // 回答
             if (delta.content) {
-              subject.next({ type: "answer", content: delta.content, role: "assistant" });
+              subject.next({ data: { type: "answer", content: delta.content, role: "assistant" } });
               answerResult += delta.content;
             }
 
             // 检查是否结束（根据OpenAI流式响应结束标志）
             if (chunk.choices[0]?.finish_reason) {
-              subject.next({ type: "complete", role: "assistant" });
+              subject.next({ data: { type: "complete", role: "assistant" } });
               subject.complete();
               break; // 退出循环
             }

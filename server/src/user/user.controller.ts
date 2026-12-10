@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Patch } from "@nestjs/common";
+import { Controller, Post, Body, Patch, Request } from "@nestjs/common";
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { UserService } from "./user.service";
 import { CreateUserDto } from "./dto/create-user.dto";
@@ -33,8 +33,8 @@ export class UserController {
   @ApiResponse({ status: 200, description: "success" })
   @ApiBody({ type: UpdateUserDto })
   @ApiBearerAuth()
-  updata(@Body() updateUserDto: UpdateUserDto) {
-    return this.userService.updata(updateUserDto);
+  updata(@Body() updateUserDto: UpdateUserDto, @Request() request) {
+    return this.userService.updata(updateUserDto, request);
   }
   // * 验证 reCAPTCHA
   @Post("/recaptcha")

@@ -1,4 +1,5 @@
 import { Injectable, NestInterceptor, ExecutionContext, CallHandler, HttpException } from "@nestjs/common";
+import { SSE_METADATA } from "@nestjs/common/constants";
 import { Observable } from "rxjs";
 import { catchError, map } from "rxjs/operators";
 
@@ -6,6 +7,13 @@ import { catchError, map } from "rxjs/operators";
 @Injectable()
 export class ResponseInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    // SSE 流式接口直接放行，不做统一包装：
+    // SseStream 只输出消息的 data 字段、并把 type 当作 SSE 事件名，
+    // 包成 { code, data, message } 会破坏事件结构；SSE 业务事件统一使用 { data: {...} } 格式
+    const isSse = Reflect.getMetadata(SSE_METADATA, context.getHandler());
+    if (isSse) {
+      return next.handle();
+    }
     // 使用 rxjs 的管道操作符 map 函数，对响应数据进行统一处理
     return next.handle().pipe(
       // 处理统一返回格式

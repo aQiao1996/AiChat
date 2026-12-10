@@ -36,10 +36,10 @@ export class ChatController {
   @ApiOperation({ summary: "对话(流式)", description: "对话(流式响应)" })
   @ApiResponse({ status: 200, description: "流式响应" })
   @ApiBearerAuth()
-  async stream(@Query("chatId") chatId, @Query("model") model, @Query("think") think?: string) {
+  async stream(@Query("chatId") chatId, @Query("model") model, @Request() request, @Query("think") think?: string) {
     // 未传视为开启（默认深度思考），只有明确传 0/false/off 才关闭
     const deepThink = think === undefined ? undefined : !["0", "false", "off"].includes(String(think).toLowerCase());
-    return this.chatService.createChatStream(chatId, model, deepThink);
+    return this.chatService.createChatStream(chatId, model, deepThink, request);
   }
 
   @Get("/userChatMenu")

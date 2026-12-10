@@ -8,6 +8,8 @@ import * as bcrypt from "bcryptjs";
 import { JwtService } from "@nestjs/jwt";
 import { ConfigService } from "@nestjs/config";
 import axios from "axios";
+import { getTokenUserInfo } from "src/utils/index";
+import type { Request } from "express";
 
 @Injectable()
 export class UserService {
@@ -26,7 +28,7 @@ export class UserService {
       select: ["username", "id", "password"], // 查询的字段 不然默认全部
       where: { username: createUserDto.username },
     });
-    if (!user) return "账号不存在";
+    if (!user) throw new HttpException("账号不存在", HttpStatus.BAD_REQUEST);
     const isMatch = await bcrypt.compare(createUserDto.password, user.password);
     if (!isMatch) throw new HttpException("密码不正确", HttpStatus.BAD_REQUEST);
     delete user.password;
@@ -47,21 +49,23 @@ export class UserService {
   }
 
   /**
-   * 更新用户信息
-   * @description 更新用户信息
+   * 更新用户信息（修改密码）
+   * @description 校验旧密码后更新为新密码；用户 id 以 token 为准，忽略请求体中的 id，防止篡改他人账号
    */
-  async updata(updateUserDto: UpdateUserDto) {
-    const { id, newPassword, oldPassword } = updateUserDto;
+  async updata(updateUserDto: UpdateUserDto, request: Request) {
+    const { newPassword, oldPassword } = updateUserDto;
+    const userInfo = getTokenUserInfo(request.get("authorization"));
+    const id = userInfo.id;
     const user = await this.user.findOne({
       select: ["username", "id", "password"], // 查询的字段 不然默认全部
       where: { id },
     });
-    if (!user) return "账号不存在";
+    if (!user) throw new HttpException("账号不存在", HttpStatus.BAD_REQUEST);
     const isMatch = await bcrypt.compare(oldPassword, user.password);
     if (!isMatch) throw new HttpException("密码不正确", HttpStatus.BAD_REQUEST);
     if (newPassword === oldPassword) throw new HttpException("新旧密码不能一致", HttpStatus.BAD_REQUEST);
     const newPwd = await bcrypt.hash(newPassword, await bcrypt.genSalt());
-    // await this.user.update(id, { password: newPwd });
+    await this.user.update(id, { password: newPwd });
     return null;
   }
 
